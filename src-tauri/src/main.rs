@@ -1,0 +1,120 @@
+// No console window for the desktop app in release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod api;
+mod cli_token;
+mod git;
+mod server;
+mod workspace;
+
+use serde_json::Value;
+use std::path::PathBuf;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+/// Everything the UI needs from the machine goes through this one command.
+#[tauri::command]
+async fn api(route: String, args: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || api::dispatch(&route, &args))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.message)
+}
+
+/// Folder from `--open=<folder>` (what `gjar` passes) or a bare path argument.
+fn open_arg(argv: &[String]) -> Option<PathBuf> {
+    if let Some(v) = argv.iter().find_map(|a| a.strip_prefix("--open=")) {
+        return Some(PathBuf::from(v));
+    }
+    argv.iter().skip(1).find(|a| !a.starts_with('-')).map(PathBuf::from)
+}
+
+fn encode_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// Repo folder -> its graph. Any other folder -> remembered and the start screen.
+fn route_for(folder: Option<PathBuf>) -> String {
+    let Some(folder) = folder else { return "#/".into() };
+    let folder = folder.to_string_lossy().into_owned();
+    if let Ok(root) = git::resolve_repo(&folder) {
+        return format!("#/local/{}", encode_component(&root.display().to_string()));
+    }
+    if let Ok(abs) = std::path::absolute(&folder) {
+        let _ = workspace::add_folder(&abs.display().to_string());
+    }
+    "#/".into()
+}
+
+fn create_window(app: &AppHandle, route: &str) -> tauri::Result<()> {
+    let n = app.webview_windows().len();
+    let label = if n == 0 { "main".to_string() } else { format!("w{n}") };
+    let init = format!("window.__GJ_ROUTE__ = {};", serde_json::to_string(route).unwrap());
+    #[allow(unused_mut)]
+    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .title("git-jares")
+        .inner_size(1440.0, 900.0)
+        .min_inner_size(900.0, 560.0)
+        .background_color(tauri::window::Color(14, 16, 22, 255))
+        // Lets HTML drag-and-drop (tab reordering) work on Windows.
+        .disable_drag_drop_handler()
+        .initialization_script(&init);
+    // Tabs live in the title bar: macOS keeps its traffic lights over the
+    // page, elsewhere the page draws its own window buttons.
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.decorations(false);
+    }
+    builder.build()?;
+    Ok(())
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().collect();
+
+    // Headless mode: serve the API (and optionally the built UI) over HTTP.
+    if argv.iter().any(|a| a == "--serve") {
+        let value = |flag: &str| argv.iter().position(|a| a == flag).and_then(|i| argv.get(i + 1)).cloned();
+        let port = value("--port").and_then(|p| p.parse().ok()).unwrap_or(7420);
+        server::run(port, value("--dist").map(PathBuf::from));
+        return;
+    }
+
+    tauri::Builder::default()
+        // `gjar` while the app is running: open the repo as a tab in the last used window.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            let route = route_for(open_arg(&argv));
+            let windows = app.webview_windows();
+            let win = windows.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.values().next());
+            match win {
+                Some(w) => {
+                    let _ = app.emit_to(w.label(), "open-route", route);
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+                None => {
+                    let _ = create_window(app, &route);
+                }
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![api])
+        .setup(move |app| {
+            create_window(app.handle(), &route_for(open_arg(&argv)))?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running git-jares");
+}

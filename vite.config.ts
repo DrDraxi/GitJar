@@ -1,23 +1,20 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-// @ts-expect-error plain ESM module without types
-import { createApiHandler } from './server/api.mjs';
 
-// In dev, the local git API is mounted straight into the Vite server,
-// so `npm run dev` gives you both the UI and local-repo access.
+// The UI is plain static files. Local-repo access comes from the Rust backend:
+// directly inside the desktop app, or over HTTP from `git-jares --serve`
+// (port 7420) when the UI runs in a normal browser — `npm run dev:browser`.
 export default defineConfig({
   base: './',
-  plugins: [
-    react(),
-    {
-      name: 'git-jares-local-api',
-      configureServer(server) {
-        server.middlewares.use(createApiHandler());
-      },
-      configurePreviewServer(server) {
-        server.middlewares.use(createApiHandler());
-      },
-    },
-  ],
-  server: { port: 5173, host: 'localhost' },
+  plugins: [react()],
+  clearScreen: false,
+  server: {
+    port: 5173,
+    strictPort: true,
+    host: 'localhost',
+    proxy: { '/api': 'http://127.0.0.1:7420' },
+  },
+  preview: {
+    proxy: { '/api': 'http://127.0.0.1:7420' },
+  },
 });

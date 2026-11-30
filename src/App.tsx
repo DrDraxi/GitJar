@@ -8,6 +8,7 @@ import { githubProvider } from './providers/github';
 import { gitlabProvider } from './providers/gitlab';
 import { addRecent } from './lib/store';
 import { lastActiveTab, loadTabs, saveTabs, tabFor, type TabInfo } from './lib/tabs';
+import { desktop } from './lib/desktop';
 
 const HOME = '#/';
 
@@ -29,6 +30,13 @@ const go = (route: string) => {
 
 /** On launch: the route we were opened with, else the tab that was active last time. */
 function initialRoute(tabs: TabInfo[]): string {
+  // Desktop window opened by `gjar <repo>`.
+  const asked = desktop?.initialRoute;
+  if (asked && asked !== HOME && !sessionStorage.getItem('gj.routed')) {
+    sessionStorage.setItem('gj.routed', '1'); // not again on reload
+    history.replaceState(null, '', asked);
+    return asked;
+  }
   if (location.hash && location.hash !== '#' && location.hash !== HOME) return location.hash;
   const last = lastActiveTab();
   if (!location.hash && tabs.some((t) => t.route === last)) {
@@ -45,7 +53,6 @@ export function App() {
   // switching back is instant and keeps selection and scroll position.
   const [mounted, setMounted] = useState<Set<string>>(() => new Set([active]));
   const providers = useRef(new Map<string, Provider>());
-  const desktop = !!window.gitJares?.isDesktop;
 
   // Any repo route that's shown becomes a tab (next to the current one).
   const show = useCallback((route: string) => {
@@ -64,13 +71,14 @@ export function App() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // `gjar` in another terminal while the app is open: open it as a tab here.
-  useEffect(() => window.gitJares?.onOpenRoute?.((route) => go(route)), []);
+  useEffect(() => desktop?.onOpenRoute((route) => go(route)), []);
 
   useEffect(() => saveTabs(tabs, active), [tabs, active]);
 
   useEffect(() => {
     const t = tabs.find((x) => x.route === active);
     document.title = t ? `${t.label} · git-jares` : 'git-jares';
+    desktop?.win.setTitle(document.title).catch(() => {}); // taskbar / Alt+Tab name
   }, [tabs, active]);
 
   const close = useCallback(
@@ -148,7 +156,7 @@ export function App() {
 
   return (
     <div className="app">
-      <TabBar tabs={tabs} active={active} onSelect={go} onClose={close} onHome={() => go(HOME)} onMove={move} desktop={desktop} />
+      <TabBar tabs={tabs} active={active} onSelect={go} onClose={close} onHome={() => go(HOME)} onMove={move} />
       <div className="app-body">
         {!activeIsTab && <Home />}
         {tabs

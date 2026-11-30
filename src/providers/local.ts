@@ -1,8 +1,18 @@
 import type { CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
 import { parseGitDiff } from '../lib/diff';
+import { desktop } from '../lib/desktop';
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+/**
+ * Ask the machine for something: straight to the Rust backend in the desktop
+ * app, or over HTTP to `git-jares --serve` when running in a browser.
+ */
+export async function call<T>(route: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (desktop) return desktop.api<T>(route, args);
+  const res = await fetch('./api/' + route, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(args),
+  });
   let body: any = null;
   try {
     body = await res.json();
@@ -12,9 +22,6 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) throw new Error(body?.error || `Request failed (${res.status})`);
   return body as T;
 }
-
-const post = <T>(path: string, body: unknown) =>
-  api<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 export interface RepoSummary {
   path: string;
@@ -31,16 +38,16 @@ export interface Workspace {
 }
 
 export const workspaceApi = {
-  get: () => api<Workspace>('./api/workspace'),
-  addFolder: (path: string) => post<Workspace>('./api/workspace/folder', { path }),
-  removeFolder: (path: string) => post<Workspace>('./api/workspace/folder', { path, remove: true }),
-  discover: () => post<Workspace>('./api/workspace/discover', {}),
+  get: () => call<Workspace>('workspace'),
+  addFolder: (path: string) => call<Workspace>('workspace/folder', { path }),
+  removeFolder: (path: string) => call<Workspace>('workspace/folder', { path, remove: true }),
+  discover: () => call<Workspace>('workspace/discover'),
 };
 
 let healthy: Promise<boolean> | null = null;
-/** True when a local git-jares server (dev, npm start or desktop) is reachable. */
+/** True in the desktop app, or when a local `git-jares --serve` is reachable. */
 export function localAvailable(): Promise<boolean> {
-  healthy ??= api<{ ok: boolean; app: string }>('./api/health')
+  healthy ??= call<{ ok: boolean; app: string }>('health')
     .then((r) => r.ok && r.app === 'git-jares')
     .catch(() => false);
   return healthy;
@@ -57,7 +64,6 @@ function webUrlFromRemote(url: string | undefined): string | undefined {
 }
 
 export function localProvider(path: string): Provider {
-  const q = (extra = '') => `?path=${encodeURIComponent(path)}${extra}`;
   let web: string | undefined;
 
   return {
@@ -66,8 +72,8 @@ export function localProvider(path: string): Provider {
 
     async load(): Promise<RepoData> {
       const [repo, commits] = await Promise.all([
-        api<any>('./api/repo' + q()),
-        api<any[]>('./api/log' + q('&limit=2000')),
+        call<any>('repo', { path }),
+        call<any[]>('log', { path, limit: 2000 }),
       ]);
       const origin = repo.remotes.find((r: any) => r.name === 'origin') ?? repo.remotes[0];
       web = webUrlFromRemote(origin?.url);
@@ -87,14 +93,14 @@ export function localProvider(path: string): Provider {
     },
 
     async getCommit(sha): Promise<CommitDetail> {
-      const c = await api<any>('./api/commit' + q('&sha=' + encodeURIComponent(sha)));
+      const c = await call<any>('commit', { path, sha });
       return { ...c, files: parseGitDiff(c.diff), webUrl: this.commitUrl?.(sha) };
     },
 
     async getWorkingChanges(): Promise<FileChange[]> {
-      const w = await api<{ files: { path: string; oldPath?: string; index: string; worktree: string }[]; diff: string }>(
-        './api/wip' + q(),
-      );
+      const w = await call<{ files: { path: string; oldPath?: string; index: string; worktree: string }[]; diff: string }>('wip', {
+        path,
+      });
       const parsed = new Map(parseGitDiff(w.diff).map((f) => [f.path, f]));
       return w.files.map((f) => {
         const d = parsed.get(f.path);
@@ -111,11 +117,11 @@ export function localProvider(path: string): Provider {
     },
 
     async checkout(ref: Ref) {
-      await post('./api/checkout', { path, ref: ref.name, kind: ref.kind });
+      await call('checkout', { path, ref: ref.name, kind: ref.kind });
     },
 
     async action(name) {
-      const r = await post<{ output: string }>(`./api/${name}`, { path });
+      const r = await call<{ output: string }>(name, { path });
       return r.output;
     },
 

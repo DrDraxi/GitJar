@@ -7,18 +7,7 @@ import { timeAgo } from '../lib/format';
 import { IconClose, IconFolder, IconHub, IconKey, IconLab } from './icons';
 import { LocalRepos } from './LocalRepos';
 import { routeFor } from './routes';
-
-declare global {
-  interface Window {
-    gitJares?: {
-      isDesktop: boolean;
-      pickFolder: () => Promise<string | null>;
-      /** Desktop app: `gjar` was run while this window is open. Returns an unsubscribe. */
-      onOpenRoute?: (cb: (route: string) => void) => () => void;
-    };
-  }
-}
-
+import { desktop as desktopApi } from '../lib/desktop';
 
 function TokenField({ value, onSave, placeholder, help, cli }: {
   value: string; onSave: (v: string) => void; placeholder: string; help: React.ReactNode; cli?: string | null;
@@ -64,7 +53,7 @@ export function Home() {
   const [glToken, setGlTokenState] = useState(getToken('gitlab', DEFAULT_GITLAB_HOST));
   const [recents, setRecents] = useState<Recent[]>(getRecents());
   const [err, setErr] = useState<{ card: string; msg: string } | null>(null);
-  const desktop = !!window.gitJares?.isDesktop;
+  const desktop = !!desktopApi;
 
   const [ghCli, setGhCli] = useState<string | null>(null);
   const [glCli, setGlCli] = useState<string | null>(null);
@@ -84,7 +73,7 @@ export function Home() {
   const go = (route: string) => (location.hash = route);
 
   async function browse() {
-    const p = await window.gitJares?.pickFolder();
+    const p = await desktopApi?.pickFolder();
     if (p) go(routeFor.local(p));
   }
 
@@ -121,7 +110,7 @@ export function Home() {
             <div className="card-title"><IconFolder size={18} /> Local repository</div>
             {hasLocal === false ? (
               <p className="muted small">
-                Local repos need the desktop app or <code>npm start</code>. In the browser-only version you can still peek at GitHub and GitLab.
+                Local repos need the desktop app (or <code>git-jares --serve</code>). On the web you can still peek at GitHub and GitLab.
               </p>
             ) : (
               <>

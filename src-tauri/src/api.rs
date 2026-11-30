@@ -1,0 +1,45 @@
+//! One entry point for everything the UI asks of the machine. Used by the
+//! desktop app (Tauri command) and by the local HTTP server (browser mode).
+
+use crate::git::{self, ApiError, Result};
+use crate::workspace;
+use serde_json::{json, Value};
+
+fn s<'a>(args: &'a Value, name: &str) -> Result<&'a str> {
+    args.get(name).and_then(Value::as_str).ok_or_else(|| ApiError::bad(format!("Missing \"{name}\"")))
+}
+
+fn opt<'a>(args: &'a Value, name: &str) -> &'a str {
+    args.get(name).and_then(Value::as_str).unwrap_or("")
+}
+
+fn to_json<T: serde::Serialize>(v: T) -> Result<Value> {
+    serde_json::to_value(v).map_err(|e| ApiError::server(e.to_string()))
+}
+
+pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
+    let repo = || git::resolve_repo(s(args, "path")?);
+    match route {
+        "health" => Ok(json!({ "ok": true, "app": "git-jares" })),
+        "repo" => to_json(git::get_repo(&repo()?)?),
+        "log" => to_json(git::get_log(&repo()?, args.get("limit").and_then(Value::as_u64))?),
+        "commit" => to_json(git::get_commit(&repo()?, s(args, "sha")?)?),
+        "wip" => to_json(git::get_working_changes(&repo()?)?),
+        "checkout" => Ok(json!({ "output": git::checkout(&repo()?, s(args, "ref")?, opt(args, "kind"))? })),
+        "fetch" => Ok(json!({ "output": git::fetch_all(&repo()?)? })),
+        "pull" => Ok(json!({ "output": git::pull(&repo()?)? })),
+        "push" => Ok(json!({ "output": git::push(&repo()?)? })),
+        "cli-token" => Ok(crate::cli_token::cli_token(opt(args, "kind"), opt(args, "host"))),
+        "workspace" => to_json(workspace::get_workspace()),
+        "workspace/folder" => {
+            let p = s(args, "path")?;
+            to_json(if args.get("remove").and_then(Value::as_bool).unwrap_or(false) {
+                workspace::remove_folder(p)?
+            } else {
+                workspace::add_folder(p)?
+            })
+        }
+        "workspace/discover" => to_json(workspace::discover()?),
+        _ => Err(ApiError::not_found(format!("Unknown request: {route}"))),
+    }
+}

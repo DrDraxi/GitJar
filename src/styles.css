@@ -101,9 +101,14 @@ input::placeholder { color: #5b6175; }
 }
 /* Desktop: the tab bar is the window's title bar. Empty space drags the
    window; the OS window buttons sit on the right (left on macOS). */
-.tabbar.desktop { -webkit-app-region: drag; padding-right: 150px; }
+.tabbar.desktop { padding-right: 0; }
 .tabbar.desktop.mac { padding-left: 80px; padding-right: 8px; }
-.tabbar.desktop .tab, .tabbar.desktop button { -webkit-app-region: no-drag; }
+.win-controls { display: flex; align-self: stretch; margin-left: 8px; flex: none; }
+.win-controls button {
+  width: 46px; display: grid; place-items: center; border: 0; background: transparent; color: var(--text-2); cursor: default;
+}
+.win-controls button:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+.win-controls button.close:hover { background: #c42b1c; color: #fff; }
 .tab-home {
   display: grid; place-items: center; width: 36px; height: 32px; margin-bottom: 4px; margin-right: 4px; flex: none;
   border: 0; border-radius: 8px; background: transparent; cursor: pointer; opacity: 0.75;

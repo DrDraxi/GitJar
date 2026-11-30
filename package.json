@@ -4,27 +4,33 @@
   "description": "A clean, fast git GUI for local repos, GitHub and GitLab — desktop app or web peek.",
   "private": true,
   "type": "module",
-  "main": "electron/main.mjs",
   "bin": {
     "gjar": "bin/gjar.mjs"
   },
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "start": "node server/start.mjs",
-    "app": "vite build && electron .",
-    "typecheck": "tsc --noEmit"
+    "dev": "tauri dev",
+    "dev:web": "vite",
+    "dev:browser": "node scripts/dev-browser.mjs",
+    "build": "tauri build",
+    "build:app": "tauri build --no-bundle",
+    "build:web": "tsc --noEmit && vite build",
+    "serve": "cargo run --release --manifest-path src-tauri/Cargo.toml -- --serve --dist dist",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri"
   },
   "dependencies": {
+    "@tauri-apps/api": "~2.12",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "@tauri-apps/plugin-opener": "^2.7.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "electron": "^45.5.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   }

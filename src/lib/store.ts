@@ -1,5 +1,5 @@
 import type { ProviderKind } from '../types';
-import { localAvailable } from '../providers/local';
+import { call, localAvailable } from '../providers/local';
 
 // Tokens and recents live in localStorage on this device only. They are sent
 // only to the API host they belong to (api.github.com or the GitLab host).
@@ -36,9 +36,8 @@ export function getCliToken(kind: 'github' | 'gitlab', host = ''): Promise<Resol
     p = (async (): Promise<ResolvedToken> => {
       if (!(await localAvailable())) return { token: '', source: 'none' };
       try {
-        const res = await fetch(`./api/cli-token?kind=${kind}&host=${encodeURIComponent(host)}`);
-        const body = await res.json();
-        return body.token ? { token: body.token, source: body.source } : { token: '', source: 'none' };
+        const body = await call<{ token: string | null; source?: 'gh' | 'glab' }>('cli-token', { kind, host });
+        return body.token ? { token: body.token, source: body.source ?? 'gh' } : { token: '', source: 'none' };
       } catch {
         return { token: '', source: 'none' };
       }

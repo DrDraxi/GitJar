@@ -3,6 +3,7 @@ import { workspaceApi, type RepoSummary, type Workspace } from '../providers/loc
 import { timeAgo } from '../lib/format';
 import { IconBranch, IconClose, IconFolder, IconRefresh, IconSearch } from './icons';
 import { routeFor } from './routes';
+import { desktop as desktopApi } from '../lib/desktop';
 
 const DAY = 24 * 3600 * 1000;
 
@@ -42,7 +43,6 @@ export function LocalRepos() {
   const [filter, setFilter] = useState('');
   const [adding, setAdding] = useState(false);
   const [newPath, setNewPath] = useState('');
-  const desktop = !!window.gitJares?.isDesktop;
 
   async function discover() {
     setScanning(true);
@@ -79,7 +79,7 @@ export function LocalRepos() {
   }
 
   async function addClicked() {
-    if (desktop) add(await window.gitJares!.pickFolder());
+    if (desktopApi) add(await desktopApi.pickFolder());
     else setAdding(true);
   }
 

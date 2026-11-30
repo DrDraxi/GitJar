@@ -5,10 +5,10 @@
 //   gjar ../other   open another folder; a folder with several repos is added
 //                   to the start screen instead
 //
+// If git-jares is already open, the repo opens as a new tab there.
 // Install once from the git-jares folder with `npm link`.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,21 +26,41 @@ if (!existsSync(target)) {
   process.exit(1);
 }
 
-// Build the UI on first run, and again whenever its source is newer than the build.
-function newestMtime(p) {
+const exeName = process.platform === 'win32' ? 'git-jares.exe' : 'git-jares';
+const devExe = path.join(appDir, 'src-tauri', 'target', 'release', exeName);
+const installedExe =
+  process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'git-jares', exeName) : null;
+
+// In a source checkout: build on first run, and again whenever the source is
+// newer than the build (the app embeds the UI, so UI edits need a rebuild too).
+function newest(p) {
+  if (!existsSync(p)) return 0;
   const s = statSync(p);
   if (!s.isDirectory()) return s.mtimeMs;
-  return Math.max(0, ...readdirSync(p).map((f) => newestMtime(path.join(p, f))));
+  return Math.max(0, ...readdirSync(p).map((f) => newest(path.join(p, f))));
 }
-const built = path.join(appDir, 'dist', 'index.html');
-const stale = !existsSync(built) ||
-  Math.max(newestMtime(path.join(appDir, 'src')), newestMtime(path.join(appDir, 'index.html'))) > statSync(built).mtimeMs;
-if (stale) {
-  console.log('gjar: building git-jares…');
-  const r = spawnSync('npm run build', { cwd: appDir, stdio: 'inherit', shell: true });
-  if (r.status !== 0) process.exit(r.status ?? 1);
+const sources = ['src', 'index.html', 'public', 'src-tauri/src', 'src-tauri/capabilities', 'src-tauri/Cargo.toml', 'src-tauri/tauri.conf.json'];
+const isCheckout = existsSync(path.join(appDir, 'src-tauri', 'Cargo.toml'));
+let exe = devExe;
+
+if (isCheckout) {
+  const stale = !existsSync(devExe) || Math.max(...sources.map((s) => newest(path.join(appDir, s)))) > statSync(devExe).mtimeMs;
+  if (stale) {
+    console.log('gjar: building git-jares (first time takes a few minutes)…');
+    const r = spawnSync('npx tauri build --no-bundle', { cwd: appDir, stdio: 'inherit', shell: true });
+    if (r.status !== 0) {
+      if (!existsSync(devExe)) process.exit(r.status ?? 1);
+      // Usually because the app is open and Windows locks its .exe.
+      console.warn('gjar: rebuild failed (is git-jares open?); opening the previous build.');
+    }
+  }
+} else if (installedExe && existsSync(installedExe)) {
+  exe = installedExe;
 }
 
-const electron = createRequire(import.meta.url)('electron'); // path to the Electron binary
-const child = spawn(electron, [appDir, `--open=${target}`], { detached: true, stdio: 'ignore', windowsHide: false });
-child.unref();
+if (!existsSync(exe)) {
+  console.error('gjar: git-jares is not built or installed.');
+  process.exit(1);
+}
+
+spawn(exe, [`--open=${target}`], { detached: true, stdio: 'ignore' }).unref();
