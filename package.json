@@ -1,0 +1,28 @@
+{
+  "name": "git-jares",
+  "version": "0.1.0",
+  "description": "A clean, fast git GUI for local repos, GitHub and GitLab — desktop app or web peek.",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.mjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "start": "node server/start.mjs",
+    "app": "vite build && electron .",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^45.5.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

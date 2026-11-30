@@ -1,0 +1,183 @@
+import { useEffect, useState } from 'react';
+import { getRecents, getToken, removeRecent, setToken, type Recent } from '../lib/store';
+import { localAvailable } from '../providers/local';
+import { parseGithubInput } from '../providers/github';
+import { DEFAULT_GITLAB_HOST, parseGitlabInput } from '../providers/gitlab';
+import { timeAgo } from '../lib/format';
+import { IconClose, IconFolder, IconHub, IconKey, IconLab } from './icons';
+
+declare global {
+  interface Window {
+    gitJares?: { isDesktop: boolean; pickFolder: () => Promise<string | null> };
+  }
+}
+
+export const routeFor = {
+  local: (path: string) => `#/local/${encodeURIComponent(path)}`,
+  github: (owner: string, repo: string) => `#/github/${owner}/${repo}`,
+  gitlab: (host: string, path: string) => `#/gitlab/${host}/${path}`,
+};
+
+function TokenField({ value, onSave, placeholder, help }: { value: string; onSave: (v: string) => void; placeholder: string; help: React.ReactNode }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  if (!editing) {
+    return (
+      <div className="token-line">
+        <IconKey size={14} />
+        {value ? <span>Token saved on this device</span> : <span className="muted">No token · public repos only</span>}
+        <button className="link-btn" onClick={() => { setDraft(''); setEditing(true); }}>{value ? 'Replace' : 'Add token'}</button>
+        {value && <button className="link-btn danger" onClick={() => onSave('')}>Remove</button>}
+      </div>
+    );
+  }
+  return (
+    <div className="token-edit">
+      <input type="password" autoFocus placeholder={placeholder} value={draft} onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && (onSave(draft), setEditing(false))} />
+      <div className="row-gap">
+        <button className="btn small primary" disabled={!draft.trim()} onClick={() => { onSave(draft); setEditing(false); }}>Save</button>
+        <button className="btn small" onClick={() => setEditing(false)}>Cancel</button>
+      </div>
+      <p className="muted small">{help}</p>
+    </div>
+  );
+}
+
+export function Home() {
+  const [hasLocal, setHasLocal] = useState<boolean | null>(null);
+  const [localPath, setLocalPath] = useState('');
+  const [ghInput, setGhInput] = useState('');
+  const [glInput, setGlInput] = useState('');
+  const [glHost, setGlHost] = useState(DEFAULT_GITLAB_HOST);
+  const [ghToken, setGhTokenState] = useState(getToken('github'));
+  const [glToken, setGlTokenState] = useState(getToken('gitlab', DEFAULT_GITLAB_HOST));
+  const [recents, setRecents] = useState<Recent[]>(getRecents());
+  const [err, setErr] = useState<{ card: string; msg: string } | null>(null);
+  const desktop = !!window.gitJares?.isDesktop;
+
+  useEffect(() => {
+    localAvailable().then(setHasLocal);
+  }, []);
+  useEffect(() => setGlTokenState(getToken('gitlab', glHost.trim())), [glHost]);
+
+  const go = (route: string) => (location.hash = route);
+
+  async function browse() {
+    const p = await window.gitJares?.pickFolder();
+    if (p) go(routeFor.local(p));
+  }
+
+  function openGithub() {
+    const r = parseGithubInput(ghInput);
+    if (!r) return setErr({ card: 'gh', msg: 'Use owner/repo or a github.com link.' });
+    go(routeFor.github(r.owner, r.repo));
+  }
+
+  function openGitlab() {
+    const r = parseGitlabInput(glInput, glHost.trim() || DEFAULT_GITLAB_HOST);
+    if (!r) return setErr({ card: 'gl', msg: 'Use group/project or a full project link.' });
+    go(routeFor.gitlab(r.host, r.path));
+  }
+
+  return (
+    <div className="home">
+      <div className="home-inner">
+        <header className="brand">
+          <svg width="40" height="40" viewBox="0 0 32 32" aria-hidden>
+            <path d="M11 8v16M11 13c0 4 10 2 10 8" stroke="#8b6cff" strokeWidth="2.5" fill="none" strokeLinecap="round" />
+            <circle cx="11" cy="8" r="3" fill="#8b6cff" />
+            <circle cx="11" cy="24" r="3" fill="#2ec4b6" />
+            <circle cx="21" cy="21" r="3" fill="#ff7a90" />
+          </svg>
+          <div>
+            <h1>git-jares</h1>
+            <p className="muted">See every branch at a glance — on your machine, GitHub or GitLab.</p>
+          </div>
+        </header>
+
+        <div className="cards">
+          <section className={'card' + (hasLocal === false ? ' disabled' : '')}>
+            <div className="card-title"><IconFolder size={18} /> Local repository</div>
+            {hasLocal === false ? (
+              <p className="muted small">
+                Local repos need the desktop app or <code>npm start</code>. In the browser-only version you can still peek at GitHub and GitLab.
+              </p>
+            ) : (
+              <>
+                {desktop && <button className="btn primary wide" onClick={browse}>Choose folder…</button>}
+                <form onSubmit={(e) => { e.preventDefault(); if (localPath.trim()) go(routeFor.local(localPath.trim())); }}>
+                  <input placeholder={desktop ? '…or paste a path' : 'C:\\path\\to\\repo'} value={localPath} onChange={(e) => setLocalPath(e.target.value)} />
+                  {!desktop && <button className="btn primary wide" disabled={!localPath.trim()}>Open</button>}
+                </form>
+              </>
+            )}
+          </section>
+
+          <section className="card">
+            <div className="card-title"><IconHub size={18} /> GitHub</div>
+            <form onSubmit={(e) => { e.preventDefault(); openGithub(); }}>
+              <input placeholder="owner/repo or link" value={ghInput} onChange={(e) => { setGhInput(e.target.value); setErr(null); }} />
+              <button className="btn primary wide" disabled={!ghInput.trim()}>Open</button>
+            </form>
+            {err?.card === 'gh' && <p className="field-err">{err.msg}</p>}
+            <TokenField
+              value={ghToken}
+              placeholder="github_pat_… or ghp_…"
+              onSave={(v) => { setToken('github', v); setGhTokenState(getToken('github')); }}
+              help={<>A fine-grained token with read-only <b>Contents</b> and <b>Metadata</b> access unlocks private repos and all branches (anonymous use is limited to 60 requests an hour).</>}
+            />
+          </section>
+
+          <section className="card">
+            <div className="card-title"><IconLab size={18} /> GitLab</div>
+            <form onSubmit={(e) => { e.preventDefault(); openGitlab(); }}>
+              <input placeholder="group/project or link" value={glInput} onChange={(e) => { setGlInput(e.target.value); setErr(null); }} />
+              <div className="host-row">
+                <span className="muted small">Host</span>
+                <input className="host" value={glHost} onChange={(e) => setGlHost(e.target.value)} />
+              </div>
+              <button className="btn primary wide" disabled={!glInput.trim()}>Open</button>
+            </form>
+            {err?.card === 'gl' && <p className="field-err">{err.msg}</p>}
+            <TokenField
+              value={glToken}
+              placeholder="glpat-…"
+              onSave={(v) => { setToken('gitlab', v, glHost.trim()); setGlTokenState(getToken('gitlab', glHost.trim())); }}
+              help={<>A personal access token with the <b>read_api</b> scope, for private projects on {glHost || 'this host'}.</>}
+            />
+          </section>
+        </div>
+
+        {recents.length > 0 && (
+          <section className="recents">
+            <h3>Recent</h3>
+            <ul>
+              {recents.map((r) => {
+                const Icon = r.kind === 'local' ? IconFolder : r.kind === 'github' ? IconHub : IconLab;
+                const off = r.kind === 'local' && hasLocal === false;
+                return (
+                  <li key={r.route}>
+                    <a className={'recent' + (off ? ' off' : '')} href={off ? undefined : r.route}>
+                      <Icon size={16} />
+                      <span className="r-label">{r.label}</span>
+                      <span className="r-sub">{r.sub}</span>
+                      <span className="r-time">{timeAgo(r.at)}</span>
+                    </a>
+                    <button className="icon-btn tiny" title="Remove from list" onClick={() => { removeRecent(r.route); setRecents(getRecents()); }}>
+                      <IconClose size={13} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+
+        <footer className="home-foot muted small">
+          Tokens and recent repos stay in this browser's storage and are sent only to the GitHub or GitLab API they belong to.
+        </footer>
+      </div>
+    </div>
+  );
+}
