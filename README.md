@@ -30,7 +30,7 @@ Links are shareable:
 
 ## Tokens
 
-Tokens are optional and are stored in the browser's localStorage on that device. They are sent only to the API they belong to.
+Tokens are optional. In the desktop app or with the local server running, git-jares borrows the token of your signed-in **`gh`** CLI (and **`glab`**, if installed) automatically. It asks for it each time and keeps it in memory only, so `gh auth logout` or switching accounts takes effect right away. A token you type in on the start screen takes priority. Typed-in tokens are stored in the browser's localStorage on that device. Either kind is sent only to the API it belongs to.
 
 - **GitHub:** a fine-grained token with read-only *Contents* and *Metadata*. Without one, GitHub allows 60 requests an hour, so only the default branch plus 8 others are loaded. With one, the 50 most recently updated branches are loaded in a single GraphQL query.
 - **GitLab:** a personal access token with `read_api`, saved per host.

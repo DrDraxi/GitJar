@@ -5,6 +5,7 @@
 // a loopback origin, which blocks other websites (and DNS-rebinding tricks)
 // from driving git on this machine.
 import * as git from './git.mjs';
+import { cliToken } from './cliToken.mjs';
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
@@ -57,6 +58,7 @@ function readBody(req) {
 
 const routes = {
   'GET /api/health': async () => ({ ok: true, app: 'git-jares' }),
+  'GET /api/cli-token': async (q) => cliToken(q.get('kind'), q.get('host')),
   'GET /api/repo': async (q) => git.getRepo(await git.resolveRepo(q.get('path'))),
   'GET /api/log': async (q) => git.getLog(await git.resolveRepo(q.get('path')), q.get('limit')),
   'GET /api/commit': async (q) => git.getCommit(await git.resolveRepo(q.get('path')), q.get('sha')),

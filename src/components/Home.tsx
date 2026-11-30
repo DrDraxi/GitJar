@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getRecents, getToken, removeRecent, setToken, type Recent } from '../lib/store';
+import { getCliToken, getRecents, getToken, removeRecent, setToken, type Recent } from '../lib/store';
 import { localAvailable } from '../providers/local';
 import { parseGithubInput } from '../providers/github';
 import { DEFAULT_GITLAB_HOST, parseGitlabInput } from '../providers/gitlab';
@@ -18,15 +18,23 @@ export const routeFor = {
   gitlab: (host: string, path: string) => `#/gitlab/${host}/${path}`,
 };
 
-function TokenField({ value, onSave, placeholder, help }: { value: string; onSave: (v: string) => void; placeholder: string; help: React.ReactNode }) {
+function TokenField({ value, onSave, placeholder, help, cli }: {
+  value: string; onSave: (v: string) => void; placeholder: string; help: React.ReactNode; cli?: string | null;
+}) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   if (!editing) {
     return (
       <div className="token-line">
-        <IconKey size={14} />
-        {value ? <span>Token saved on this device</span> : <span className="muted">No token · public repos only</span>}
-        <button className="link-btn" onClick={() => { setDraft(''); setEditing(true); }}>{value ? 'Replace' : 'Add token'}</button>
+        <IconKey size={14} className={!value && cli ? 'ok-icon' : undefined} />
+        {value ? (
+          <span>Token saved on this device</span>
+        ) : cli ? (
+          <span title={`Borrowed from the signed-in ${cli} CLI each time the app starts; never stored.`}>Using your <code>{cli}</code> login</span>
+        ) : (
+          <span className="muted">No token · public repos only</span>
+        )}
+        <button className="link-btn" onClick={() => { setDraft(''); setEditing(true); }}>{value ? 'Replace' : cli ? 'Use a token instead' : 'Add token'}</button>
         {value && <button className="link-btn danger" onClick={() => onSave('')}>Remove</button>}
       </div>
     );
@@ -56,10 +64,20 @@ export function Home() {
   const [err, setErr] = useState<{ card: string; msg: string } | null>(null);
   const desktop = !!window.gitJares?.isDesktop;
 
+  const [ghCli, setGhCli] = useState<string | null>(null);
+  const [glCli, setGlCli] = useState<string | null>(null);
+
   useEffect(() => {
     localAvailable().then(setHasLocal);
+    getCliToken('github').then((t) => setGhCli(t.token ? t.source : null));
   }, []);
-  useEffect(() => setGlTokenState(getToken('gitlab', glHost.trim())), [glHost]);
+  useEffect(() => {
+    const h = glHost.trim();
+    setGlTokenState(getToken('gitlab', h));
+    let live = true;
+    const t = setTimeout(() => getCliToken('gitlab', h).then((r) => live && setGlCli(r.token ? r.source : null)), 300);
+    return () => { live = false; clearTimeout(t); };
+  }, [glHost]);
 
   const go = (route: string) => (location.hash = route);
 
@@ -123,6 +141,7 @@ export function Home() {
             {err?.card === 'gh' && <p className="field-err">{err.msg}</p>}
             <TokenField
               value={ghToken}
+              cli={ghCli}
               placeholder="github_pat_… or ghp_…"
               onSave={(v) => { setToken('github', v); setGhTokenState(getToken('github')); }}
               help={<>A fine-grained token with read-only <b>Contents</b> and <b>Metadata</b> access unlocks private repos and all branches (anonymous use is limited to 60 requests an hour).</>}
@@ -142,6 +161,7 @@ export function Home() {
             {err?.card === 'gl' && <p className="field-err">{err.msg}</p>}
             <TokenField
               value={glToken}
+              cli={glCli}
               placeholder="glpat-…"
               onSave={(v) => { setToken('gitlab', v, glHost.trim()); setGlTokenState(getToken('gitlab', glHost.trim())); }}
               help={<>A personal access token with the <b>read_api</b> scope, for private projects on {glHost || 'this host'}.</>}
@@ -175,7 +195,8 @@ export function Home() {
         )}
 
         <footer className="home-foot muted small">
-          Tokens and recent repos stay in this browser's storage and are sent only to the GitHub or GitLab API they belong to.
+          Saved tokens and recent repos stay in this browser's storage. A gh / glab login is only borrowed while the app runs and never stored.
+          Tokens are sent only to the GitHub or GitLab API they belong to.
         </footer>
       </div>
     </div>

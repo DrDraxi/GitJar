@@ -1,7 +1,7 @@
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
 import { clip } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
-import { getToken } from '../lib/store';
+import { resolveToken } from '../lib/store';
 
 const API = 'https://api.github.com';
 
@@ -17,11 +17,14 @@ export function parseGithubInput(input: string): { owner: string; repo: string }
 class GitHubError extends Error {}
 
 export function githubProvider(owner: string, repo: string): Provider {
-  const token = getToken('github');
+  const tokenP = resolveToken('github');
+  let token = '';
   const base = `/repos/${owner}/${repo}`;
   const web = `https://github.com/${owner}/${repo}`;
 
   async function gh<T>(path: string, init?: RequestInit): Promise<T> {
+    const auth = await tokenP;
+    token = auth.token;
     const res = await fetch(API + path, {
       ...init,
       headers: {
@@ -32,7 +35,13 @@ export function githubProvider(owner: string, repo: string): Provider {
       },
     });
     if (res.ok) return res.json();
-    if (res.status === 401) throw new GitHubError('GitHub rejected the saved token. Update it on the start screen.');
+    if (res.status === 401) {
+      throw new GitHubError(
+        auth.source === 'gh'
+          ? 'GitHub rejected the token from your gh login. Run `gh auth login` again.'
+          : 'GitHub rejected the saved token. Update it on the start screen.',
+      );
+    }
     if ((res.status === 403 || res.status === 429) && res.headers.get('x-ratelimit-remaining') === '0') {
       throw new GitHubError(
         token
@@ -65,15 +74,17 @@ export function githubProvider(owner: string, repo: string): Provider {
   });
 
   async function loadGraphQL(): Promise<RepoData> {
+    // Kept as several small queries: one big query for every branch's history
+    // runs into GitHub's 10 s GraphQL limit on busy repos.
     const fragment = `fragment C on Commit { oid messageHeadline committedDate parents(first: 4) { nodes { oid } }
-      author { name email avatarUrl user { login } } }`;
-    const query = `query($owner: String!, $name: String!, $cursor: String) {
+      author { name email avatarUrl(size: 48) user { login } } }`;
+    const mainQuery = `query($owner: String!, $name: String!, $cursor: String) {
       repository(owner: $owner, name: $name) {
         name nameWithOwner url
         defaultBranchRef { name target { ... on Commit { oid history(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { ...C } } } } }
         branches: refs(refPrefix: "refs/heads/", first: 50, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) {
           totalCount
-          nodes { name target { ... on Commit { oid committedDate history(first: 40) { nodes { ...C } } } } }
+          nodes { name target { ... on Commit { oid committedDate } } }
         }
         tags: refs(refPrefix: "refs/tags/", first: 50, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) {
           nodes { name target { __typename oid ... on Tag { target { oid } } } }
@@ -81,17 +92,19 @@ export function githubProvider(owner: string, repo: string): Provider {
       }
     } ${fragment}`;
 
-    const gql = async (variables: Record<string, unknown>) => {
+    const gql = async (query: string, variables: Record<string, unknown>) => {
       const r = await gh<any>('/graphql', { method: 'POST', body: JSON.stringify({ query, variables }) });
-      if (r.errors?.length) throw new GitHubError(r.errors[0].message);
+      if (r.errors?.length && !r.data?.repository) throw new GitHubError(r.errors[0].message);
       return r.data.repository;
     };
 
-    const data = await gql({ owner, name: repo, cursor: null });
+    const data = await gql(mainQuery, { owner, name: repo, cursor: null });
     if (!data) throw new GitHubError(`Repository ${owner}/${repo} not found.`);
 
     const commits: Commit[] = [];
+    const seen = new Set<string>();
     const add = (n: any) =>
+      !seen.has(n.oid) && seen.add(n.oid) &&
       commits.push({
         sha: n.oid,
         parents: n.parents.nodes.map((p: any) => p.oid),
@@ -105,11 +118,37 @@ export function githubProvider(owner: string, repo: string): Provider {
     // Deeper history on the default branch (up to 300 commits).
     let hist = data.defaultBranchRef?.target?.history;
     hist?.nodes.forEach(add);
-    for (let page = 1; page < 3 && hist?.pageInfo.hasNextPage; page++) {
-      hist = (await gql({ owner, name: repo, cursor: hist.pageInfo.endCursor })).defaultBranchRef.target.history;
-      hist.nodes.forEach(add);
-    }
-    for (const b of data.branches.nodes) b.target?.history?.nodes.forEach(add);
+    const histQuery = `query($owner: String!, $name: String!, $cursor: String) {
+      repository(owner: $owner, name: $name) {
+        defaultBranchRef { target { ... on Commit { history(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { ...C } } } } }
+      }
+    } ${fragment}`;
+    const deeper = async () => {
+      for (let page = 1; page < 3 && hist?.pageInfo.hasNextPage; page++) {
+        hist = (await gql(histQuery, { owner, name: repo, cursor: hist.pageInfo.endCursor })).defaultBranchRef.target.history;
+        hist.nodes.forEach(add);
+      }
+    };
+
+    // Other branches: skip ones whose tip is already loaded (merged or level
+    // with the default branch), fetch the rest in small aliased batches.
+    const pending = data.branches.nodes.filter((b: any) => /^[0-9a-f]{40}$/.test(b.target?.oid) && !seen.has(b.target.oid));
+    const batches: any[][] = [];
+    for (let i = 0; i < pending.length; i += 6) batches.push(pending.slice(i, i + 6));
+    const deeperDone = deeper();
+    await pool(batches, 4, async (batch) => {
+      const fields = batch
+        .map((b, i) => `b${i}: object(oid: "${b.target.oid}") { ... on Commit { history(first: 30) { nodes { ...C } } } }`)
+        .join('\n');
+      const q = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } } ${fragment}`;
+      try {
+        const r = await gql(q, { owner, name: repo });
+        batch.forEach((_, i) => r[`b${i}`]?.history?.nodes.forEach(add));
+      } catch {
+        /* a failed batch only hides those branches' history */
+      }
+    });
+    await deeperDone;
 
     const def = data.defaultBranchRef?.name;
     const refs: Ref[] = [
@@ -188,7 +227,7 @@ export function githubProvider(owner: string, repo: string): Provider {
     kind: 'github',
     key: `${owner}/${repo}`,
 
-    load: () => (token ? loadGraphQL() : loadRest()),
+    load: async () => ((await tokenP).token ? loadGraphQL() : loadRest()),
 
     async getCommit(sha): Promise<CommitDetail> {
       const c = await gh<any>(`${base}/commits/${sha}`);

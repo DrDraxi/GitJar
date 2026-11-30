@@ -101,12 +101,17 @@ export function CommitList({
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(600);
+  const [width, setWidth] = useState(1000);
 
   useLayoutEffect(() => {
     const el = scroller.current!;
-    const ro = new ResizeObserver(() => setHeight(el.clientHeight));
+    const measure = () => {
+      setHeight(el.clientHeight);
+      setWidth(el.clientWidth);
+    };
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setHeight(el.clientHeight);
+    measure();
     return () => ro.disconnect();
   }, []);
 
@@ -122,7 +127,12 @@ export function CommitList({
     }
   }, [scrollTo, layout]);
 
-  const graphW = Math.min(MAX_GRAPH_W, x(layout.lanes - 1) + LANE_W / 2 + 10);
+  // Columns give way as the list gets narrower: the graph never takes more
+  // than ~30% of the width, then author and date drop out.
+  const graphW = Math.min(x(layout.lanes - 1) + LANE_W / 2 + 10, MAX_GRAPH_W, Math.max(90, Math.floor(width * 0.3)));
+  const showAuthor = width >= 820;
+  const showDate = width >= 580;
+  const cols = [`${graphW}px`, 'minmax(0,1fr)', showAuthor && '150px', showDate && '110px', '74px'].filter(Boolean).join(' ');
 
   const q = query.trim().toLowerCase();
   const matches = useMemo(() => {
@@ -155,11 +165,11 @@ export function CommitList({
 
   return (
     <div className="commit-list">
-      <div className="commit-head" style={{ gridTemplateColumns: `${graphW}px minmax(0,1fr) 150px 110px 74px` }}>
+      <div className="commit-head" style={{ gridTemplateColumns: cols }}>
         <span>Graph</span>
         <span>Description</span>
-        <span>Author</span>
-        <span>Date</span>
+        {showAuthor && <span>Author</span>}
+        {showDate && <span>Date</span>}
         <span>Commit</span>
       </div>
       <div className="commit-scroll" ref={scroller} tabIndex={0} onKeyDown={onKeyDown}
@@ -177,7 +187,7 @@ export function CommitList({
               <div
                 key={c.sha}
                 className={'commit-row' + (selected === c.sha ? ' selected' : '') + (dim ? ' dim' : '') + (isWip ? ' wip' : '')}
-                style={{ top: i * ROW_H, height: ROW_H, gridTemplateColumns: `${graphW}px minmax(0,1fr) 150px 110px 74px`, ['--lane' as any]: color }}
+                style={{ top: i * ROW_H, height: ROW_H, gridTemplateColumns: cols, ['--lane' as any]: color }}
                 onClick={() => onSelect(c.sha)}
               >
                 <GraphCell row={row} width={graphW} isHead={c.sha === headSha} isWip={isWip} isMerge={c.parents.length > 1} avatar={c.avatarUrl} />
@@ -198,15 +208,17 @@ export function CommitList({
                     <span className={'subject' + (c.parents.length > 1 ? ' merge' : '')}>{c.subject}</span>
                   )}
                 </div>
-                <div className="author">
-                  {!isWip && (
-                    <>
-                      <Avatar name={c.author} url={c.avatarUrl} size={18} />
-                      <span>{c.author}</span>
-                    </>
-                  )}
-                </div>
-                <div className="date" title={fullDate(c.date)}>{isWip ? 'now' : timeAgo(c.date)}</div>
+                {showAuthor && (
+                  <div className="author">
+                    {!isWip && (
+                      <>
+                        <Avatar name={c.author} url={c.avatarUrl} size={18} />
+                        <span>{c.author}</span>
+                      </>
+                    )}
+                  </div>
+                )}
+                {showDate && <div className="date" title={fullDate(c.date)}>{isWip ? 'now' : timeAgo(c.date)}</div>}
                 <div className="sha">{isWip ? '' : c.sha.slice(0, 7)}</div>
               </div>
             );

@@ -1,7 +1,7 @@
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
 import { clip, countLines } from '../lib/diff';
 import { dateOrder } from '../lib/order';
-import { getToken } from '../lib/store';
+import { resolveToken } from '../lib/store';
 
 export const DEFAULT_GITLAB_HOST = 'gitlab.com';
 
@@ -20,12 +20,13 @@ export function parseGitlabInput(input: string, fallbackHost = DEFAULT_GITLAB_HO
 }
 
 export function gitlabProvider(host: string, projectPath: string): Provider {
-  const token = getToken('gitlab', host);
+  const tokenP = resolveToken('gitlab', host);
   const api = `https://${host}/api/v4`;
   const id = encodeURIComponent(projectPath);
   const web = `https://${host}/${projectPath}`;
 
   async function gl<T>(path: string): Promise<T> {
+    const { token } = await tokenP;
     let res: Response;
     try {
       res = await fetch(api + path, { headers: token ? { 'PRIVATE-TOKEN': token } : {} });
