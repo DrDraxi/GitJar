@@ -6,6 +6,7 @@
 // from driving git on this machine.
 import * as git from './git.mjs';
 import { cliToken } from './cliToken.mjs';
+import * as workspace from './workspace.mjs';
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
@@ -59,6 +60,9 @@ function readBody(req) {
 const routes = {
   'GET /api/health': async () => ({ ok: true, app: 'git-jares' }),
   'GET /api/cli-token': async (q) => cliToken(q.get('kind'), q.get('host')),
+  'GET /api/workspace': async () => workspace.getWorkspace(),
+  'POST /api/workspace/folder': async (_q, b) => (b.remove ? workspace.removeFolder(b.path) : workspace.addFolder(b.path)),
+  'POST /api/workspace/discover': async () => workspace.discover(),
   'GET /api/repo': async (q) => git.getRepo(await git.resolveRepo(q.get('path'))),
   'GET /api/log': async (q) => git.getLog(await git.resolveRepo(q.get('path')), q.get('limit')),
   'GET /api/commit': async (q) => git.getCommit(await git.resolveRepo(q.get('path')), q.get('sha')),

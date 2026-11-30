@@ -18,6 +18,25 @@ npm run app      # build and open the desktop app (Electron)
 npm start        # after `npm run build`: serve the app with local access at http://localhost:7420
 ```
 
+## The `gjar` command
+
+```sh
+npm link         # once, from this folder: puts `gjar` on your PATH
+gjar             # open the repo you're in
+gjar path/to/dir # open another folder; a folder full of projects is added to the start screen
+```
+
+`gjar` starts the desktop app, or opens a new window in it if it's already running. It rebuilds the UI first if the source changed since the last build.
+
+## Your repositories
+
+The start screen lists repositories on this computer:
+
+- **Folders you add** (Add folder, or `gjar` in a folder of projects) are scanned up to 3 levels deep.
+- **Found automatically:** your home folder is scanned (4 levels deep, skipping things like `node_modules`, `AppData` and package-manager folders) on first run and then at most once a day. Rescan runs it again.
+
+Settings are kept in `~/.git-jares/config.json`, shared by the desktop app and the local server.
+
 ## Web-only ("peek") mode
 
 `npm run build` produces a static site in `dist/` that you can host anywhere (GitHub Pages, Cloudflare Pages, Netlify…). Without the local server the "Local repository" card is disabled, but GitHub and GitLab work straight from the browser.

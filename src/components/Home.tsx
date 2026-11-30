@@ -5,6 +5,8 @@ import { parseGithubInput } from '../providers/github';
 import { DEFAULT_GITLAB_HOST, parseGitlabInput } from '../providers/gitlab';
 import { timeAgo } from '../lib/format';
 import { IconClose, IconFolder, IconHub, IconKey, IconLab } from './icons';
+import { LocalRepos } from './LocalRepos';
+import { routeFor } from './routes';
 
 declare global {
   interface Window {
@@ -12,11 +14,6 @@ declare global {
   }
 }
 
-export const routeFor = {
-  local: (path: string) => `#/local/${encodeURIComponent(path)}`,
-  github: (owner: string, repo: string) => `#/github/${owner}/${repo}`,
-  gitlab: (host: string, path: string) => `#/gitlab/${host}/${path}`,
-};
 
 function TokenField({ value, onSave, placeholder, help, cli }: {
   value: string; onSave: (v: string) => void; placeholder: string; help: React.ReactNode; cli?: string | null;
@@ -168,6 +165,8 @@ export function Home() {
             />
           </section>
         </div>
+
+        {hasLocal && <LocalRepos />}
 
         {recents.length > 0 && (
           <section className="recents">

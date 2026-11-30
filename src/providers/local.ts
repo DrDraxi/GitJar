@@ -16,6 +16,27 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 const post = <T>(path: string, body: unknown) =>
   api<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
+export interface RepoSummary {
+  path: string;
+  name: string;
+  branch: string | null;
+  lastActive: number;
+}
+
+export interface Workspace {
+  folders: { path: string; repos: RepoSummary[] }[];
+  discovered: RepoSummary[];
+  scannedAt: number | null;
+  home: string;
+}
+
+export const workspaceApi = {
+  get: () => api<Workspace>('./api/workspace'),
+  addFolder: (path: string) => post<Workspace>('./api/workspace/folder', { path }),
+  removeFolder: (path: string) => post<Workspace>('./api/workspace/folder', { path, remove: true }),
+  discover: () => post<Workspace>('./api/workspace/discover', {}),
+};
+
 let healthy: Promise<boolean> | null = null;
 /** True when a local git-jares server (dev, npm start or desktop) is reachable. */
 export function localAvailable(): Promise<boolean> {

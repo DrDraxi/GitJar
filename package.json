@@ -5,6 +5,9 @@
   "private": true,
   "type": "module",
   "main": "electron/main.mjs",
+  "bin": {
+    "gjar": "bin/gjar.mjs"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
