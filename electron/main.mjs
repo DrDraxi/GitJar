@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +53,9 @@ async function createWindow(route = '#/') {
     backgroundColor: '#0e1016',
     title: 'git-jares',
     autoHideMenuBar: true,
+    // Tabs live in the title bar; the OS keeps drawing min/max/close.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: process.platform === 'darwin' ? true : { color: '#0a0c11', symbolColor: '#b4b9c7', height: 40 },
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
       contextIsolation: true,
@@ -102,18 +105,25 @@ async function startLocalServer() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // `gjar` while the app runs: open the repo as a tab in the last used window.
   app.on('second-instance', async (_e, argv) => {
     const route = await routeFor(openArg(argv));
-    const existing = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith(route) && route !== '#/');
-    if (existing) {
-      if (existing.isMinimized()) existing.restore();
-      existing.focus();
-    } else {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().at(-1);
+    if (!win) {
       (await createWindow(route)).focus();
+      return;
     }
+    win.webContents.send('open-route', route);
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
   });
 
   app.whenReady().then(async () => {
+    // No default menu on Windows/Linux: it would grab Ctrl+W (close window)
+    // and Ctrl+R before the tab shortcuts get them. macOS keeps its menu for
+    // copy/paste.
+    if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
     // A dev URL can be passed in to get hot reload from `npm run dev`.
     if (process.env.GIT_JARES_DEV_URL) {
       baseUrl = process.env.GIT_JARES_DEV_URL.replace(/\/?$/, '/');

@@ -6,16 +6,19 @@ import { DetailPanel, WipPanel } from './DetailPanel';
 import { DiffView } from './DiffView';
 import { Sidebar } from './Sidebar';
 import {
-  IconBranch, IconDown, IconExternal, IconFetch, IconFolder, IconHome, IconHub, IconLab, IconRefresh, IconSearch, IconUp,
+  IconBranch, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconRefresh, IconSearch, IconUp,
 } from './icons';
 
 type Toast = { id: number; kind: 'ok' | 'err'; text: string };
 
-export function RepoView({ provider, onHome, onLoaded }: {
+export function RepoView({ provider, active, onLoaded }: {
   provider: Provider;
-  onHome: () => void;
+  /** False while this repo's tab is in the background. */
+  active: boolean;
   onLoaded: (data: RepoData) => void;
 }) {
+  const onLoadedRef = useRef(onLoaded);
+  onLoadedRef.current = onLoaded;
   const [data, setData] = useState<RepoData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +49,7 @@ export function RepoView({ provider, onHome, onLoaded }: {
       try {
         const d = await provider.load();
         setData(d);
-        onLoaded(d);
+        onLoadedRef.current(d);
         if (!keepSelection) setSelected(d.repo.changes ? WIP_SHA : d.repo.head?.sha ?? d.commits[0]?.sha ?? null);
       } catch (e: any) {
         setError(e.message || String(e));
@@ -54,7 +57,7 @@ export function RepoView({ provider, onHome, onLoaded }: {
         setLoading(false);
       }
     },
-    [provider, onLoaded],
+    [provider],
   );
 
   useEffect(() => {
@@ -65,8 +68,26 @@ export function RepoView({ provider, onHome, onLoaded }: {
     load();
   }, [load]);
 
+  // Local repos change behind our back (terminal, editor): refresh quietly
+  // when the tab comes back to the front or the window regains focus.
+  const loadedOnce = useRef(false);
+  useEffect(() => {
+    if (provider.kind !== 'local' || !active) return;
+    if (loadedOnce.current) load(true);
+    loadedOnce.current = true;
+    let last = Date.now();
+    const onFocus = () => {
+      if (Date.now() - last < 2000) return;
+      last = Date.now();
+      load(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [active, provider, load]);
+
   // Ctrl/Cmd+F focuses commit search.
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
@@ -75,7 +96,7 @@ export function RepoView({ provider, onHome, onLoaded }: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [active]);
 
   const hasWip = !!data?.repo.changes && provider.kind === 'local';
 
@@ -186,7 +207,6 @@ export function RepoView({ provider, onHome, onLoaded }: {
   return (
     <div className="repo-view">
       <header className="topbar">
-        <button className="icon-btn" onClick={onHome} title="All repositories"><IconHome /></button>
         <div className="repo-title">
           <KindIcon size={16} className="kind-icon" />
           <span className="repo-name" title={repo?.fullName}>{repo?.fullName ?? provider.key}</span>
@@ -230,7 +250,7 @@ export function RepoView({ provider, onHome, onLoaded }: {
           <div className="error-box big">{error}</div>
           <div className="row-gap">
             <button className="btn primary" onClick={() => load()}>Try again</button>
-            <button className="btn" onClick={onHome}>Back</button>
+            <button className="btn" onClick={() => (location.hash = '#/')}>Start screen</button>
           </div>
         </div>
       ) : !data ? (
@@ -266,6 +286,7 @@ export function RepoView({ provider, onHome, onLoaded }: {
             {openFile && (
               <DiffView
                 file={openFile}
+                active={active}
                 onClose={() => setOpenFile(null)}
                 context={selected === WIP_SHA ? 'working copy' : sel ? sel.sha.slice(0, 7) : ''}
               />

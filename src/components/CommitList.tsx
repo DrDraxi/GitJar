@@ -129,7 +129,7 @@ export function CommitList({
 
   // Columns give way as the list gets narrower: the graph never takes more
   // than ~30% of the width, then author and date drop out.
-  const graphW = Math.min(x(layout.lanes - 1) + LANE_W / 2 + 10, MAX_GRAPH_W, Math.max(90, Math.floor(width * 0.3)));
+  const graphW = Math.max(64, Math.min(x(layout.lanes - 1) + LANE_W / 2 + 10, MAX_GRAPH_W, Math.max(90, Math.floor(width * 0.3))));
   const showAuthor = width >= 820;
   const showDate = width >= 580;
   const cols = [`${graphW}px`, 'minmax(0,1fr)', showAuthor && '150px', showDate && '110px', '74px'].filter(Boolean).join(' ');

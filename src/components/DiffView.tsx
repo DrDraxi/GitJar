@@ -6,16 +6,18 @@ import { FileStatus } from './FileList';
 
 const PAGE = 3000;
 
-export function DiffView({ file, onClose, context }: { file: FileChange; onClose: () => void; context: string }) {
+export function DiffView({ file, onClose, context, active = true }: { file: FileChange; onClose: () => void; context: string; active?: boolean }) {
   const lines = useMemo(() => (file.patch ? parsePatch(file.patch) : []), [file]);
   const [limit, setLimit] = useState(PAGE);
 
+  useEffect(() => setLimit(PAGE), [file]);
+
   useEffect(() => {
-    setLimit(PAGE);
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [file, onClose]);
+  }, [active, onClose]);
 
   const dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/') + 1) : '';
   const name = file.path.slice(dir.length);

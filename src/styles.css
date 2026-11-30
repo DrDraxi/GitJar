@@ -87,6 +87,59 @@ input::placeholder { color: #5b6175; }
 .link-btn:hover { text-decoration: underline; }
 .link-btn.danger { color: var(--del); }
 
+/* ---------- app shell + tabs ---------- */
+.app { height: 100%; display: flex; flex-direction: column; }
+.app-body { flex: 1; min-height: 0; position: relative; }
+.app-body > .home, .tab-page { position: absolute; inset: 0; }
+.tab-page[hidden] { display: none; }
+
+.tabbar {
+  --tab-h: 40px;
+  display: flex; align-items: flex-end; height: var(--tab-h); flex: none;
+  background: #0a0c11; border-bottom: 1px solid var(--line); padding: 0 6px 0 4px; gap: 2px;
+  user-select: none;
+}
+/* Desktop: the tab bar is the window's title bar. Empty space drags the
+   window; the OS window buttons sit on the right (left on macOS). */
+.tabbar.desktop { -webkit-app-region: drag; padding-right: 150px; }
+.tabbar.desktop.mac { padding-left: 80px; padding-right: 8px; }
+.tabbar.desktop .tab, .tabbar.desktop button { -webkit-app-region: no-drag; }
+.tab-home {
+  display: grid; place-items: center; width: 36px; height: 32px; margin-bottom: 4px; margin-right: 4px; flex: none;
+  border: 0; border-radius: 8px; background: transparent; cursor: pointer; opacity: 0.75;
+}
+.tab-home:hover, .tab-home.active { opacity: 1; background: var(--hover); }
+.tabs-scroll { flex: 1 1 auto; display: flex; align-items: flex-end; gap: 2px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; height: 100%; }
+.tabs-scroll::-webkit-scrollbar { display: none; }
+.tab {
+  position: relative; display: flex; align-items: center; gap: 7px; height: 33px; padding: 0 6px 0 12px;
+  min-width: 110px; max-width: 220px; flex: 0 1 200px;
+  border-radius: 9px 9px 0 0; color: var(--muted); cursor: default; font-size: 12.5px; font-weight: 550;
+  transition: background 0.12s, color 0.12s;
+}
+.tab:hover { background: rgba(255, 255, 255, 0.04); color: var(--text-2); }
+.tab.active { background: var(--bg-2); color: var(--text); box-shadow: 0 1px 0 var(--bg-2); }
+.tab.active::before { content: ''; position: absolute; left: 10px; right: 10px; top: 0; height: 2px; border-radius: 0 0 2px 2px; background: var(--accent); }
+.tab:not(.active):not(:hover) + .tab:not(.active):not(:hover)::after {
+  content: ''; position: absolute; left: -1px; top: 9px; bottom: 9px; width: 1px; background: var(--line);
+}
+.tab.dragging { opacity: 0.45; }
+.tab.drop { box-shadow: inset 2px 0 0 var(--accent); }
+.tab-icon { flex: none; color: var(--muted); }
+.tab.active .tab-icon { color: var(--accent-2); }
+.tab-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-close {
+  display: grid; place-items: center; width: 20px; height: 20px; flex: none; border: 0; border-radius: 5px;
+  background: transparent; color: var(--muted); cursor: pointer; opacity: 0;
+}
+.tab:hover .tab-close, .tab.active .tab-close { opacity: 1; }
+.tab-close:hover { background: var(--hover); color: var(--text); }
+.tab-new {
+  flex: none; width: 30px; height: 28px; margin: 0 0 4px 4px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: 19px; line-height: 1; cursor: pointer;
+}
+.tab-new:hover, .tab-new.active { background: var(--hover); color: var(--text); }
+
 /* ---------- home ---------- */
 .home { height: 100%; overflow: auto; background:
   radial-gradient(1200px 500px at 15% -10%, rgba(139, 108, 255, 0.13), transparent 60%),
@@ -223,7 +276,7 @@ input::placeholder { color: #5b6175; }
   display: grid; align-items: center; height: 30px; border-bottom: 1px solid var(--line);
   color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; flex: none;
 }
-.commit-head > span { padding: 0 10px; }
+.commit-head > span { padding: 0 10px; overflow: hidden; text-overflow: clip; white-space: nowrap; }
 .commit-scroll { flex: 1; overflow: auto; outline: none; contain: strict; }
 .commit-row {
   position: absolute; left: 0; right: 0; display: grid; align-items: center; cursor: default;

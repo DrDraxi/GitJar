@@ -10,7 +10,12 @@ import { routeFor } from './routes';
 
 declare global {
   interface Window {
-    gitJares?: { isDesktop: boolean; pickFolder: () => Promise<string | null> };
+    gitJares?: {
+      isDesktop: boolean;
+      pickFolder: () => Promise<string | null>;
+      /** Desktop app: `gjar` was run while this window is open. Returns an unsubscribe. */
+      onOpenRoute?: (cb: (route: string) => void) => () => void;
+    };
   }
 }
 
