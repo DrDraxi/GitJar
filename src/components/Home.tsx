@@ -191,7 +191,7 @@ export function Home() {
         )}
 
         <footer className="home-foot muted small">
-          Saved tokens and recent repos stay in this browser's storage. A GitHub sign-in in the desktop app is kept in your system's credential store.
+          Saved tokens and recent repos stay in this browser's storage. A GitHub sign-in is kept in your system's credential store in the desktop app, and in this browser's storage on the web.
           A gh / glab login is only borrowed while the app runs and never stored. Tokens are sent only to the GitHub or GitLab API they belong to.
         </footer>
       </div>

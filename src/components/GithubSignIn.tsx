@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { githubAuth, type DeviceCode, type GithubAuthStatus } from '../lib/githubAuth';
+import { authMode, githubAuth, type DeviceCode, type GithubAuthStatus } from '../lib/githubAuth';
 import { Avatar } from './Avatar';
 import { IconHub } from './icons';
 
@@ -13,6 +13,7 @@ export function GithubSignIn({ onChange }: { onChange?: (s: GithubAuthStatus) =>
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [copied, setCopied] = useState(false);
+  const [mode, setMode] = useState<'device' | 'redirect' | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
@@ -22,7 +23,9 @@ export function GithubSignIn({ onChange }: { onChange?: (s: GithubAuthStatus) =>
   };
 
   useEffect(() => {
+    authMode().then(setMode);
     githubAuth.status().then(update);
+    setErr(githubAuth.takeWebError());
   }, []);
 
   // While a code is showing, ask GitHub every `interval` seconds whether it was approved.
@@ -77,6 +80,7 @@ export function GithubSignIn({ onChange }: { onChange?: (s: GithubAuthStatus) =>
     setErr('');
     setBusy(true);
     try {
+      if (mode === 'redirect') return await githubAuth.startRedirect(); // leaves the page
       const c = await githubAuth.start();
       setCode(c);
       copyAndOpen(c);

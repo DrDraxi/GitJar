@@ -1,0 +1,16 @@
+// GitJar web: `npm run build:web`, then `npx wrangler deploy` from this folder.
+{
+  "name": "gitjar",
+  "main": "index.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/auth/*"]
+  },
+  "vars": {
+    // Same value as clientId in ../github-app.json. Not a secret.
+    "GITHUB_CLIENT_ID": ""
+  }
+  // The client secret is set with: npx wrangler secret put GITHUB_CLIENT_SECRET
+}
