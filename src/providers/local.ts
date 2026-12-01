@@ -1,4 +1,5 @@
-import type { CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
+import type { CommitDetail, FileChange, Provider, Ref, RepoData, SubmoduleLog } from '../types';
+import { routeFor } from '../components/routes';
 import { parseGitDiff } from '../lib/diff';
 import { desktop } from '../lib/desktop';
 
@@ -63,8 +64,15 @@ function webUrlFromRemote(url: string | undefined): string | undefined {
   if (m && m[1].length > 1) return `https://${m[1]}/${m[2]}`; // skip Windows drive paths like C:\repo
 }
 
+/** Join a repo root (native separators) and a submodule path (forward slashes). */
+export function joinPath(root: string, sub: string): string {
+  const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/';
+  return root.replace(/[\\/]+$/, '') + sep + sub.split('/').join(sep);
+}
+
 export function localProvider(path: string): Provider {
   let web: string | undefined;
+  let root = path;
 
   return {
     kind: 'local',
@@ -77,6 +85,7 @@ export function localProvider(path: string): Provider {
       ]);
       const origin = repo.remotes.find((r: any) => r.name === 'origin') ?? repo.remotes[0];
       web = webUrlFromRemote(origin?.url);
+      root = repo.root;
       return {
         repo: {
           kind: 'local',
@@ -86,6 +95,7 @@ export function localProvider(path: string): Provider {
           refs: repo.refs,
           remotes: repo.remotes,
           changes: repo.changes,
+          submodules: repo.submodules ?? [],
           webUrl: web,
         },
         commits,
@@ -123,6 +133,14 @@ export function localProvider(path: string): Provider {
     async action(name) {
       const r = await call<{ output: string }>(name, { path });
       return r.output;
+    },
+
+    submoduleLog(sub, from, to) {
+      return call<SubmoduleLog>('submodule-log', { path, sub, from: from ?? '', to: to ?? '' });
+    },
+
+    submoduleRoute(sub) {
+      return routeFor.local(joinPath(root, sub));
     },
 
     commitUrl(sha) {

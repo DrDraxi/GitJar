@@ -6,6 +6,7 @@ A clean, fast git GUI. It works as a **desktop app** for your local repositories
 - Sidebar with local branches, remotes (ahead/behind counts) and tags, plus a filter
 - Commit details with a per-file diff viewer
 - Local repos: double-click a branch to check it out; Fetch / Pull (fast-forward only) / Push buttons
+- Submodules: listed in the sidebar with their state (not cloned, moved to another commit, changed inside, conflict). Double-click one to open it in its own tab; **Update** runs `git submodule update --init --recursive`. A commit that moves a submodule shows the commits it brings in or takes out instead of a raw diff (GitHub and GitLab show the old and new commit)
 - GitHub (github.com) and GitLab (gitlab.com or a self-hosted instance), public repos without a token, private ones with a token
 - Search commits by message, author, id or branch name (Ctrl/Cmd+F); ↑/↓ to move through commits
 - Tabs for open repos (in the title bar of the desktop app). They're remembered between launches, and you can drag them to reorder or middle-click to close. Background tabs stay loaded; local repos refresh when you come back to them. Shortcuts: Ctrl+T start screen, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab cycle, Ctrl+1…9 jump. Browsers keep Ctrl+T/W for themselves, so those two only work in the desktop app.

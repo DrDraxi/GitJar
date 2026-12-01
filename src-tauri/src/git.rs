@@ -161,6 +161,30 @@ pub struct RepoInfo {
     refs: Vec<Ref>,
     remotes: Vec<Remote>,
     changes: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    submodules: Vec<Submodule>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Submodule {
+    /// Path relative to the repo root, with forward slashes.
+    path: String,
+    /// Name from .gitmodules (usually the same as the path).
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    /// Commit the parent repo records for it (in the index).
+    sha: String,
+    /// Commit actually checked out in the submodule folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    head_sha: Option<String>,
+    /// "clean" | "uninitialized" | "moved" (a different commit is checked
+    /// out than the parent records) | "dirty" (uncommitted changes inside)
+    /// | "conflict" (merge conflict on the submodule pointer)
+    state: &'static str,
 }
 
 fn track_number(track: &str, word: &str) -> u32 {
@@ -231,8 +255,116 @@ pub fn get_repo(root: &Path) -> Result<RepoInfo> {
         .collect();
 
     let changes = status_out.split('\0').filter(|s| !s.is_empty()).count();
+    let changed: std::collections::HashSet<&str> =
+        status_out.split('\0').filter(|r| r.len() > 3).map(|r| &r[3..]).collect();
+    let submodules = list_submodules(root, &changed);
     let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(RepoInfo { root: root.display().to_string(), name, head, refs, remotes, changes })
+    Ok(RepoInfo { root: root.display().to_string(), name, head, refs, remotes, changes, submodules })
+}
+
+/// Gitlinks (mode 160000) in the index: path -> (recorded sha, in conflict).
+fn gitlinks(root: &Path) -> Vec<(String, String, bool)> {
+    let out = run_ok(root, &["ls-files", "--stage", "-z"]);
+    let mut list: Vec<(String, String, bool)> = Vec::new();
+    for rec in out.split('\0') {
+        // "<mode> <sha> <stage>\t<path>"
+        let Some((meta, path)) = rec.split_once('\t') else { continue };
+        let mut f = meta.split(' ');
+        let (Some(mode), Some(sha), Some(stage)) = (f.next(), f.next(), f.next()) else { continue };
+        if mode != "160000" {
+            continue;
+        }
+        let conflict = stage != "0";
+        match list.iter_mut().find(|(p, _, _)| p == path) {
+            // During a conflict there are several stages; keep "ours" (2).
+            Some(e) => {
+                e.2 = true;
+                if stage == "2" {
+                    e.1 = sha.to_string();
+                }
+            }
+            None => list.push((path.to_string(), sha.to_string(), conflict)),
+        }
+    }
+    list
+}
+
+/// Submodules of this repo (not nested ones; open a submodule to see its own).
+fn list_submodules(root: &Path, changed: &std::collections::HashSet<&str>) -> Vec<Submodule> {
+    let links = gitlinks(root);
+    if links.is_empty() {
+        return Vec::new();
+    }
+    // name / url / branch from .gitmodules, keyed by path
+    let cfg = run_ok(root, &["config", "-z", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.(path|url|branch)$"]);
+    let mut by_name: Vec<(String, [Option<String>; 3])> = Vec::new();
+    for rec in cfg.split('\0') {
+        let Some((key, value)) = rec.split_once('\n') else { continue };
+        let Some(rest) = key.strip_prefix("submodule.") else { continue };
+        let Some((name, field)) = rest.rsplit_once('.') else { continue };
+        let i = match field {
+            "path" => 0,
+            "url" => 1,
+            "branch" => 2,
+            _ => continue,
+        };
+        match by_name.iter_mut().find(|(n, _)| n == name) {
+            Some(e) => e.1[i] = Some(value.to_string()),
+            None => {
+                let mut v = [None, None, None];
+                v[i] = Some(value.to_string());
+                by_name.push((name.to_string(), v));
+            }
+        }
+    }
+
+    // What each submodule has checked out: one git call per initialized
+    // submodule, run side by side.
+    let heads: Vec<Option<String>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = links
+            .iter()
+            .map(|(path, _, _)| {
+                let dir = root.join(native_path(path));
+                s.spawn(move || {
+                    // An uninitialized submodule is an empty folder; running git
+                    // there would answer for the parent repo, so check first.
+                    if !dir.join(".git").exists() {
+                        return None;
+                    }
+                    non_empty(&run_ok(&dir, &["rev-parse", "-q", "--verify", "HEAD"]))
+                })
+            })
+            .collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or(None)).collect()
+    });
+
+    links
+        .into_iter()
+        .zip(heads)
+        .map(|((path, sha, conflict), head_sha)| {
+            let entry = by_name.iter().find(|(_, v)| v[0].as_deref() == Some(path.as_str()));
+            let state = if conflict {
+                "conflict"
+            } else if head_sha.is_none() {
+                "uninitialized"
+            } else if head_sha.as_deref() != Some(sha.as_str()) {
+                "moved"
+            } else if changed.contains(path.as_str()) {
+                "dirty"
+            } else {
+                "clean"
+            };
+            Submodule {
+                name: entry.map(|(n, _)| n.clone()).unwrap_or_else(|| path.clone()),
+                url: entry.and_then(|(_, v)| v[1].clone()),
+                branch: entry.and_then(|(_, v)| v[2].clone()),
+                path,
+                sha,
+                head_sha,
+                state,
+            }
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -258,8 +390,12 @@ pub fn get_log(root: &Path, limit: Option<u64>) -> Result<Vec<Commit>> {
         "-z",
         "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s",
     ]);
-    Ok(out
-        .split('\0')
+    Ok(parse_log(&out))
+}
+
+/// Parse `log -z --format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s`.
+fn parse_log(out: &str) -> Vec<Commit> {
+    out.split('\0')
         .filter(|r| !r.trim().is_empty())
         .filter_map(|rec| {
             let f: Vec<&str> = rec.trim_start_matches('\n').splitn(6, US).collect();
@@ -275,7 +411,7 @@ pub fn get_log(root: &Path, limit: Option<u64>) -> Result<Vec<Commit>> {
                 subject: f[5].to_string(),
             })
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -378,4 +514,65 @@ pub fn pull(root: &Path) -> Result<String> {
 }
 pub fn push(root: &Path) -> Result<String> {
     run(root, &["push"])
+}
+
+/// `git submodule update --init --recursive`: check out the commits the
+/// repo records, cloning submodules that aren't there yet.
+pub fn update_submodules(root: &Path) -> Result<String> {
+    let out = run(root, &["submodule", "update", "--init", "--recursive"])?;
+    Ok(if out.trim().is_empty() { "Submodules are up to date".into() } else { out })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmoduleLog {
+    /// Commits in `to` but not `from` (what the change brings in).
+    added: Vec<Commit>,
+    /// Commits in `from` but not `to` (when the pointer moved backwards).
+    removed: Vec<Commit>,
+    /// The submodule isn't checked out, or doesn't have these commits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    missing: Option<String>,
+}
+
+/// Commits between two submodule pointers, read from the submodule's checkout.
+pub fn submodule_log(root: &Path, sub: &str, from: &str, to: &str) -> Result<SubmoduleLog> {
+    // Only paths that really are submodules (also keeps `sub` inside the repo).
+    // Gitlinks from HEAD count too, so a submodule that was removed is still
+    // known while it is on disk.
+    let known = gitlinks(root).iter().any(|(p, _, _)| p == sub)
+        || run_ok(root, &["ls-tree", "-z", "HEAD", "--", sub]).starts_with("160000 ");
+    if !known {
+        return Err(ApiError::bad("Not a submodule of this repository"));
+    }
+    let from = if from.is_empty() { None } else { Some(assert_sha(from)?) };
+    let to = if to.is_empty() { None } else { Some(assert_sha(to)?) };
+    let dir = root.join(native_path(sub));
+    let empty = |why: &str| SubmoduleLog { added: vec![], removed: vec![], missing: Some(why.into()) };
+    if !dir.join(".git").exists() {
+        return Ok(empty("The submodule isn't checked out, so its commits can't be shown."));
+    }
+    for sha in [from, to].into_iter().flatten() {
+        let has = git(&dir, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).output().map(|o| o.status.success()).unwrap_or(false);
+        if !has {
+            return Ok(empty("The submodule doesn't have these commits yet. Fetch inside it, or update submodules."));
+        }
+    }
+    let log = |range: &[&str]| -> Vec<Commit> {
+        let mut args = vec!["log", "-n200", "-z", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s"];
+        args.extend_from_slice(range);
+        parse_log(&run_ok(&dir, &args))
+    };
+    Ok(match (from, to) {
+        (Some(f), Some(t)) => SubmoduleLog {
+            added: log(&[&format!("{f}..{t}")]),
+            removed: log(&[&format!("{t}..{f}")]),
+            missing: None,
+        },
+        // Submodule added: show its history up to the new pointer.
+        (None, Some(t)) => SubmoduleLog { added: log(&[t]), removed: vec![], missing: None },
+        // Submodule removed.
+        (Some(f), None) => SubmoduleLog { added: vec![], removed: log(&[f]), missing: None },
+        (None, None) => SubmoduleLog { added: vec![], removed: vec![], missing: None },
+    })
 }

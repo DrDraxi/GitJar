@@ -29,6 +29,8 @@ pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
         "fetch" => Ok(json!({ "output": git::fetch_all(&repo()?)? })),
         "pull" => Ok(json!({ "output": git::pull(&repo()?)? })),
         "push" => Ok(json!({ "output": git::push(&repo()?)? })),
+        "submodule-update" => Ok(json!({ "output": git::update_submodules(&repo()?)? })),
+        "submodule-log" => to_json(git::submodule_log(&repo()?, s(args, "sub")?, opt(args, "from"), opt(args, "to"))?),
         "cli-token" => Ok(crate::cli_token::cli_token(opt(args, "kind"), opt(args, "host"))),
         "workspace" => to_json(workspace::get_workspace()),
         "workspace/folder" => {
