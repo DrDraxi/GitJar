@@ -1354,8 +1354,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "git-jares"
-version = "0.2.0"
+name = "gitjar"
+version = "0.3.0"
 dependencies = [
  "dirs 6.0.0",
  "serde",

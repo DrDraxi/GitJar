@@ -1,9 +1,9 @@
 [package]
-name = "git-jares"
-version = "0.2.0"
+name = "gitjar"
+version = "0.3.0"
 description = "A clean, fast git GUI for local repos, GitHub and GitLab"
 edition = "2021"
-default-run = "git-jares"
+default-run = "gitjar"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

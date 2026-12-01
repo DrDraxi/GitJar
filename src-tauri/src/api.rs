@@ -20,7 +20,7 @@ fn to_json<T: serde::Serialize>(v: T) -> Result<Value> {
 pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
     let repo = || git::resolve_repo(s(args, "path")?);
     match route {
-        "health" => Ok(json!({ "ok": true, "app": "git-jares" })),
+        "health" => Ok(json!({ "ok": true, "app": "gitjar" })),
         "repo" => to_json(git::get_repo(&repo()?)?),
         "log" => to_json(git::get_log(&repo()?, args.get("limit").and_then(Value::as_u64))?),
         "commit" => to_json(git::get_commit(&repo()?, s(args, "sha")?)?),

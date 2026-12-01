@@ -100,7 +100,7 @@ export function Home() {
             <circle cx="21" cy="21" r="3" fill="#ff7a90" />
           </svg>
           <div>
-            <h1>git-jares</h1>
+            <h1>GitJar</h1>
             <p className="muted">See every branch at a glance — on your machine, GitHub or GitLab.</p>
           </div>
         </header>
@@ -110,7 +110,7 @@ export function Home() {
             <div className="card-title"><IconFolder size={18} /> Local repository</div>
             {hasLocal === false ? (
               <p className="muted small">
-                Local repos need the desktop app (or <code>git-jares --serve</code>). On the web you can still peek at GitHub and GitLab.
+                Local repos need the desktop app (or <code>gitjar --serve</code>). On the web you can still peek at GitHub and GitLab.
               </p>
             ) : (
               <>

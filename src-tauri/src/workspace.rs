@@ -1,5 +1,5 @@
 //! Folders you add + repositories found by scanning your home folder.
-//! Settings live in ~/.git-jares/config.json.
+//! Settings live in ~/.gitjar/config.json (moved from ~/.git-jares).
 
 use crate::git::{ApiError, Result};
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,19 @@ pub struct Config {
 }
 
 fn config_path() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".git-jares").join("config.json")
+    let home = dirs::home_dir().unwrap_or_default();
+    let p = home.join(".gitjar").join("config.json");
+    // Carry settings over from before the rename to GitJar.
+    if !p.exists() {
+        let old = home.join(".git-jares").join("config.json");
+        if old.exists() {
+            if let Some(dir) = p.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            let _ = fs::copy(&old, &p);
+        }
+    }
+    p
 }
 
 fn read_config() -> Config {

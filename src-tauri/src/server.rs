@@ -1,4 +1,4 @@
-//! `git-jares --serve`: the same API over HTTP for using local repos from a
+//! `gitjar --serve`: the same API over HTTP for using local repos from a
 //! normal browser (and for UI development). Listens on 127.0.0.1 only and
 //! refuses requests whose Host or Origin isn't a loopback address, which
 //! stops other websites (and DNS-rebinding tricks) from driving git here.
@@ -111,11 +111,11 @@ pub fn run(port: u16, dist: Option<PathBuf>) {
     let server = match Server::http(("127.0.0.1", port)) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("git-jares: could not listen on port {port}: {e}");
+            eprintln!("GitJar: could not listen on port {port}: {e}");
             std::process::exit(1);
         }
     };
-    println!("git-jares running at http://localhost:{port}");
+    println!("GitJar running at http://localhost:{port}");
     let dist: Option<&'static Path> = dist.map(|d| &*Box::leak(d.into_boxed_path()));
     for req in server.incoming_requests() {
         std::thread::spawn(move || handle(req, dist));

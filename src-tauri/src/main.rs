@@ -58,7 +58,7 @@ fn create_window(app: &AppHandle, route: &str) -> tauri::Result<()> {
     let init = format!("window.__GJ_ROUTE__ = {};", serde_json::to_string(route).unwrap());
     #[allow(unused_mut)]
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title("git-jares")
+        .title("GitJar")
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 560.0)
         .background_color(tauri::window::Color(14, 16, 22, 255))
@@ -116,5 +116,5 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running git-jares");
+        .expect("error while running GitJar");
 }

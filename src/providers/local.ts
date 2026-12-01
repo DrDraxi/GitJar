@@ -5,7 +5,7 @@ import { desktop } from '../lib/desktop';
 
 /**
  * Ask the machine for something: straight to the Rust backend in the desktop
- * app, or over HTTP to `git-jares --serve` when running in a browser.
+ * app, or over HTTP to `gitjar --serve` when running in a browser.
  */
 export async function call<T>(route: string, args: Record<string, unknown> = {}): Promise<T> {
   if (desktop) return desktop.api<T>(route, args);
@@ -46,10 +46,10 @@ export const workspaceApi = {
 };
 
 let healthy: Promise<boolean> | null = null;
-/** True in the desktop app, or when a local `git-jares --serve` is reachable. */
+/** True in the desktop app, or when a local `gitjar --serve` is reachable. */
 export function localAvailable(): Promise<boolean> {
   healthy ??= call<{ ok: boolean; app: string }>('health')
-    .then((r) => r.ok && r.app === 'git-jares')
+    .then((r) => r.ok && r.app === 'gitjar')
     .catch(() => false);
   return healthy;
 }
