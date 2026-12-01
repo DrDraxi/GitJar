@@ -10,7 +10,7 @@
   },
   "vars": {
     // Same value as clientId in ../github-app.json. Not a secret.
-    "GITHUB_CLIENT_ID": ""
+    "GITHUB_CLIENT_ID": "Iv23liAltrNK4zwZDFd2"
   }
   // The client secret is set with: npx wrangler secret put GITHUB_CLIENT_SECRET
 }
