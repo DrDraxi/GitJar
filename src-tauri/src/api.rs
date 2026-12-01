@@ -32,6 +32,11 @@ pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
         "submodule-update" => Ok(json!({ "output": git::update_submodules(&repo()?)? })),
         "submodule-log" => to_json(git::submodule_log(&repo()?, s(args, "sub")?, opt(args, "from"), opt(args, "to"))?),
         "cli-token" => Ok(crate::cli_token::cli_token(opt(args, "kind"), opt(args, "host"))),
+        "github-auth/status" => Ok(crate::github_auth::status()),
+        "github-auth/start" => crate::github_auth::start(),
+        "github-auth/poll" => crate::github_auth::poll(s(args, "deviceCode")?),
+        "github-auth/token" => Ok(crate::github_auth::token()),
+        "github-auth/sign-out" => Ok(crate::github_auth::sign_out()),
         "workspace" => to_json(workspace::get_workspace()),
         "workspace/folder" => {
             let p = s(args, "path")?;

@@ -7,7 +7,7 @@ A clean, fast git GUI. It works as a **desktop app** for your local repositories
 - Commit details with a per-file diff viewer
 - Local repos: double-click a branch to check it out; Fetch / Pull (fast-forward only) / Push buttons
 - Submodules: listed in the sidebar with their state (not cloned, moved to another commit, changed inside, conflict). Double-click one to open it in its own tab; **Update** runs `git submodule update --init --recursive`. A commit that moves a submodule shows the commits it brings in or takes out instead of a raw diff (GitHub and GitLab show the old and new commit)
-- GitHub (github.com) and GitLab (gitlab.com or a self-hosted instance), public repos without a token, private ones with a token
+- GitHub (github.com) and GitLab (gitlab.com or a self-hosted instance), public repos without signing in, private ones after **Sign in with GitHub** (or with a token)
 - Search commits by message, author, id or branch name (Ctrl/Cmd+F); ↑/↓ to move through commits
 - Tabs for open repos (in the title bar of the desktop app). They're remembered between launches, and you can drag them to reorder or middle-click to close. Background tabs stay loaded; local repos refresh when you come back to them. Shortcuts: Ctrl+T start screen, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab cycle, Ctrl+1…9 jump. Browsers keep Ctrl+T/W for themselves, so those two only work in the desktop app.
 
@@ -59,11 +59,20 @@ Links are shareable:
 - `#/gitlab/<host>/<group>/<project>`
 - `#/local/<url-encoded path>` (desktop / `--serve` only)
 
+## Signing in to GitHub
+
+In the desktop app (or `--serve`), **Sign in with GitHub** on the start screen shows a code that you approve on github.com, like `gh auth login`. That unlocks private repos and all branches, and lifts the 60-requests-an-hour limit.
+
+- It uses the GitJar GitHub App, which can only **read** repository contents. It sees private repos only on accounts where the app is installed (the start screen links to the install page).
+- The sign-in is kept in the system credential store (Windows Credential Manager, macOS Keychain). The access token lasts 8 hours and is renewed automatically; the renewal lasts 6 months.
+- **Sign out** forgets it on this computer. To revoke it on GitHub as well, use [Authorized GitHub Apps](https://github.com/settings/apps/authorizations).
+- The app's client ID lives in `github-app.json` (`clientId`, plus `appSlug` for the install link). It isn't a secret. To build against your own GitHub App, set `GITJAR_GITHUB_CLIENT_ID` when building.
+
 ## Tokens
 
-Tokens are optional. In the desktop app (or `--serve`), GitJar borrows the token of your signed-in **`gh`** CLI (and **`glab`**, if installed) automatically. It asks for it each time and keeps it in memory only, so `gh auth logout` or switching accounts takes effect right away. A token you type in on the start screen takes priority. Typed-in tokens are stored in the browser's localStorage on that device. Either kind is sent only to the API it belongs to.
+Tokens are optional, and a GitHub sign-in replaces them. GitJar tries what it has in this order and moves to the next when a repo isn't visible: the GitHub sign-in, a token you typed in, then your signed-in **`gh`** CLI. The `gh` (and **`glab`**) token is borrowed each time and kept in memory only, so `gh auth logout` or switching accounts takes effect right away. Typed-in tokens are stored in the browser's localStorage on that device. Every token is sent only to the API it belongs to.
 
-- **GitHub:** a fine-grained token with read-only *Contents* and *Metadata*. Without one, GitHub allows 60 requests an hour, so only the default branch plus 8 others are loaded. With one, the 50 most recently updated branches are loaded.
+- **GitHub:** a fine-grained token with read-only *Contents* and *Metadata*. Without any token, GitHub allows 60 requests an hour, so only the default branch plus 8 others are loaded. With one, the 50 most recently updated branches are loaded.
 - **GitLab:** a personal access token with `read_api`, saved per host.
 
 ## How it fits together
@@ -76,6 +85,7 @@ src/                  React UI (Vite)
 src-tauri/            desktop app (Tauri 2, Rust)
   src/git.rs          git CLI wrapper
   src/workspace.rs    folders + repo discovery
+  src/github_auth.rs  Sign in with GitHub (device flow, credential store)
   src/api.rs          one dispatcher used by both front doors:
   src/main.rs           - the Tauri command `api` (desktop)
   src/server.rs         - `--serve`: the same API over HTTP on 127.0.0.1 (browser)
