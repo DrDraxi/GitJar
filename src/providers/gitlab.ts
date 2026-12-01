@@ -1,5 +1,5 @@
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
-import { clip, countLines } from '../lib/diff';
+import { clip, countLines, markSubmodule } from '../lib/diff';
 import { dateOrder } from '../lib/order';
 import { resolveToken } from '../lib/store';
 
@@ -109,7 +109,7 @@ export function gitlabProvider(host: string, projectPath: string): Provider {
         files: diffs.map((d): FileChange => {
           const status: FileChange['status'] = d.new_file ? 'added' : d.deleted_file ? 'deleted' : d.renamed_file ? 'renamed' : 'modified';
           const clipped = clip(d.diff || undefined);
-          return {
+          return markSubmodule({
             path: d.deleted_file ? d.old_path : d.new_path,
             oldPath: d.renamed_file ? d.old_path : undefined,
             status,
@@ -117,7 +117,7 @@ export function gitlabProvider(host: string, projectPath: string): Provider {
             binary: !d.diff && !d.too_large && status !== 'renamed',
             patch: clipped.patch,
             truncated: d.too_large || clipped.truncated,
-          };
+          });
         }),
       };
     },

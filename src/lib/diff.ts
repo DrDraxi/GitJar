@@ -23,8 +23,9 @@ export function parseGitDiff(raw: string): FileChange[] {
       oldPath = m[1];
       newPath = m[2];
     }
-    const minus = /^--- (?:a\/(.*)|\/dev\/null)$/m.exec(meta);
-    const plus = /^\+\+\+ (?:b\/(.*)|\/dev\/null)$/m.exec(meta);
+    // git appends a tab to these lines when the path contains a space
+    const minus = /^--- (?:a\/(.*?)|\/dev\/null)\t?$/m.exec(meta);
+    const plus = /^\+\+\+ (?:b\/(.*?)|\/dev\/null)\t?$/m.exec(meta);
     const renameFrom = /^rename from (.*)$/m.exec(meta);
     const renameTo = /^rename to (.*)$/m.exec(meta);
     const copyFrom = /^copy from (.*)$/m.exec(meta);
@@ -43,6 +44,13 @@ export function parseGitDiff(raw: string): FileChange[] {
     else if (copyTo) status = 'copied';
 
     const path = (status === 'deleted' ? oldPath : newPath) ?? oldPath ?? header;
+    // Usually marked by mode 160000, but a submodule that only has local
+    // changes inside gets no index line; its patch gives it away either way.
+    const submodule = submoduleChange(patch);
+    if (submodule) {
+      files.push({ path, status, additions: 0, deletions: 0, submodule, patch });
+      continue;
+    }
     const { additions, deletions } = countLines(patch);
     files.push({
       path,
@@ -55,6 +63,44 @@ export function parseGitDiff(raw: string): FileChange[] {
     });
   }
   return files;
+}
+
+/**
+ * A submodule's diff is just its commit pointer:
+ *   -Subproject commit <old>
+ *   +Subproject commit <new>[-dirty]
+ * Returns undefined when the patch isn't one of those.
+ */
+export function submoduleChange(patch: string | undefined): FileChange['submodule'] {
+  if (!patch) return;
+  let from: string | undefined;
+  let to: string | undefined;
+  let dirty = false;
+  let any = false;
+  for (const line of patch.split('\n')) {
+    const m = /^([-+ ])Subproject commit ([0-9a-f]{7,64})(-dirty)?$/.exec(line);
+    if (m) {
+      any = true;
+      if (m[1] === '-') from = m[2];
+      else if (m[1] === '+') {
+        to = m[2];
+        dirty ||= !!m[3];
+      } else {
+        from = to = m[2];
+        dirty ||= !!m[3];
+      }
+    } else if (line && !line.startsWith('@@') && !line.startsWith('\\')) {
+      return; // something else: an ordinary file
+    }
+  }
+  if (!any) return;
+  return { from, to, ...(dirty ? { dirty } : {}) };
+}
+
+/** For hosted providers: recognise a submodule pointer change by its patch. */
+export function markSubmodule(f: FileChange): FileChange {
+  const submodule = submoduleChange(f.patch);
+  return submodule ? { ...f, submodule, additions: 0, deletions: 0, binary: false } : f;
 }
 
 export function countLines(patch: string) {

@@ -1,25 +1,38 @@
 import { useMemo, useState } from 'react';
-import type { Ref, RepoInfo } from '../types';
-import { IconBranch, IconCheck, IconChevron, IconCloud, IconExternal, IconLaptop, IconSearch, IconTag } from './icons';
+import type { Ref, RepoInfo, Submodule } from '../types';
+import { IconBranch, IconCheck, IconChevron, IconCloud, IconExternal, IconFetch, IconLaptop, IconSearch, IconSubmodule, IconTag } from './icons';
 
-function Section({ title, count, icon, defaultOpen = true, children }: {
-  title: string; count: number; icon: React.ReactNode; defaultOpen?: boolean; children: React.ReactNode;
+const SUB_STATE: Record<Submodule['state'], { label: string; hint: string } | null> = {
+  clean: null,
+  uninitialized: { label: 'not cloned', hint: 'Not checked out yet. Update submodules to clone it.' },
+  moved: { label: 'moved', hint: 'A different commit is checked out than this repo records. Update submodules to reset it, or commit the new pointer.' },
+  dirty: { label: 'changed', hint: 'Has uncommitted changes inside.' },
+  conflict: { label: 'conflict', hint: 'Merge conflict on the submodule commit.' },
+};
+
+function Section({ title, count, icon, defaultOpen = true, extra, children }: {
+  title: string; count: number; icon: React.ReactNode; defaultOpen?: boolean; extra?: React.ReactNode; children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <section className="side-section">
-      <button className="side-title" onClick={() => setOpen(!open)}>
-        <IconChevron size={12} className={'chev' + (open ? ' open' : '')} />
-        {icon}
-        <span>{title}</span>
-        <span className="count">{count}</span>
-      </button>
+      <div className="side-title-row">
+        <button className="side-title" onClick={() => setOpen(!open)}>
+          <IconChevron size={12} className={'chev' + (open ? ' open' : '')} />
+          {icon}
+          <span>{title}</span>
+          <span className="count">{count}</span>
+        </button>
+        {extra}
+      </div>
       {open && <ul>{children}</ul>}
     </section>
   );
 }
 
-export function Sidebar({ repo, filter, setFilter, onJump, onCheckout, branchUrl, selectedSha }: {
+export function Sidebar({
+  repo, filter, setFilter, onJump, onCheckout, branchUrl, selectedSha, submoduleRoute, onUpdateSubmodules, busy,
+}: {
   repo: RepoInfo;
   filter: string;
   setFilter: (s: string) => void;
@@ -27,6 +40,10 @@ export function Sidebar({ repo, filter, setFilter, onJump, onCheckout, branchUrl
   onCheckout?: (ref: Ref) => void;
   branchUrl?: (ref: Ref) => string | undefined;
   selectedSha: string | null;
+  /** Route that opens a submodule in its own tab (local repos). */
+  submoduleRoute?: (path: string) => string | undefined;
+  onUpdateSubmodules?: () => void;
+  busy?: boolean;
 }) {
   const f = filter.trim().toLowerCase();
   const visible = (r: Ref) => !f || r.name.toLowerCase().includes(f);
@@ -73,6 +90,41 @@ export function Sidebar({ repo, filter, setFilter, onJump, onCheckout, branchUrl
     </li>
   );
 
+  const submodules = repo.submodules ?? [];
+  const shownSubs = submodules.filter((s) => !f || s.path.toLowerCase().includes(f) || s.name.toLowerCase().includes(f));
+  const needsUpdate = submodules.some((s) => s.state === 'uninitialized' || s.state === 'moved');
+
+  const subItem = (s: Submodule) => {
+    const state = SUB_STATE[s.state];
+    const route = s.state !== 'uninitialized' ? submoduleRoute?.(s.path) : undefined;
+    const title = [
+      s.path,
+      s.url,
+      `Recorded commit ${s.sha.slice(0, 10)}`,
+      s.headSha && s.headSha !== s.sha ? `Checked out ${s.headSha.slice(0, 10)}` : '',
+      state?.hint,
+      route ? 'Double-click to open it in a new tab' : '',
+    ].filter(Boolean).join('\n');
+    return (
+      <li key={'sub' + s.path}>
+        <div
+          className="side-item"
+          onDoubleClick={() => route && (location.hash = route)}
+          title={title}
+        >
+          <span className="spacer" />
+          <span className="label">{s.path}</span>
+          {state && <span className={'sub-state ' + s.state}>{state.label}</span>}
+          {route && (
+            <a className="side-ext" href={route} onClick={(e) => e.stopPropagation()} title="Open in a new tab">
+              <IconExternal size={13} />
+            </a>
+          )}
+        </div>
+      </li>
+    );
+  };
+
   const shownLocals = locals.filter(visible);
   const shownTags = tags.filter(visible);
 
@@ -92,6 +144,26 @@ export function Sidebar({ repo, filter, setFilter, onJump, onCheckout, branchUrl
             {list.filter(visible).map((r) => item(r, r.name.slice(remote.length + 1)))}
           </Section>
         ))}
+        {submodules.length > 0 && (
+          <Section
+            title="Submodules"
+            count={submodules.length}
+            icon={<IconSubmodule size={14} />}
+            extra={onUpdateSubmodules && (
+              <button
+                className={'side-action' + (needsUpdate ? ' attention' : '')}
+                disabled={busy}
+                onClick={onUpdateSubmodules}
+                title={'git submodule update --init --recursive\nChecks out the commits this repo records, cloning missing submodules.'}
+              >
+                <IconFetch size={13} /> Update
+              </button>
+            )}
+          >
+            {shownSubs.map(subItem)}
+            {!shownSubs.length && <li className="side-none">No matches</li>}
+          </Section>
+        )}
         {tags.length > 0 && (
           <Section title="Tags" count={tags.length} icon={<IconTag size={14} />} defaultOpen={false}>
             {shownTags.slice(0, 300).map((r) => item(r))}

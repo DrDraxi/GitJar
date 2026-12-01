@@ -171,12 +171,13 @@ export function RepoView({ provider, active, onLoaded }: {
     [layout, toast],
   );
 
-  async function runAction(name: 'fetch' | 'pull' | 'push') {
+  async function runAction(name: 'fetch' | 'pull' | 'push' | 'submodule-update') {
     if (!provider.action) return;
     setBusy(name);
     try {
       const out = await provider.action(name);
-      toast('ok', out.trim().split('\n').slice(-1)[0] || `${name[0].toUpperCase() + name.slice(1)} complete`);
+      const done = name === 'submodule-update' ? 'Submodules updated' : `${name[0].toUpperCase() + name.slice(1)} complete`;
+      toast('ok', out.trim().split('\n').slice(-1)[0] || done);
       await load(true);
     } catch (e: any) {
       toast('err', e.message);
@@ -265,6 +266,9 @@ export function RepoView({ provider, active, onLoaded }: {
             onCheckout={provider.checkout ? checkout : undefined}
             branchUrl={provider.branchUrl}
             selectedSha={selected}
+            submoduleRoute={provider.submoduleRoute}
+            onUpdateSubmodules={provider.action ? () => runAction('submodule-update') : undefined}
+            busy={!!busy}
           />
           <main className="center">
             {commits.length ? (
@@ -286,6 +290,7 @@ export function RepoView({ provider, active, onLoaded }: {
             {openFile && (
               <DiffView
                 file={openFile}
+                provider={provider}
                 active={active}
                 onClose={() => setOpenFile(null)}
                 context={selected === WIP_SHA ? 'working copy' : sel ? sel.sha.slice(0, 7) : ''}

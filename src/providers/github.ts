@@ -1,5 +1,5 @@
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
-import { clip } from '../lib/diff';
+import { clip, markSubmodule } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
 import { resolveToken } from '../lib/store';
 
@@ -248,7 +248,7 @@ export function githubProvider(owner: string, repo: string): Provider {
         message: c.commit.message,
         avatarUrl: c.author?.avatar_url,
         webUrl: c.html_url,
-        files: (c.files || []).map((f: any) => ({
+        files: (c.files || []).map((f: any): FileChange => markSubmodule({
           path: f.filename,
           oldPath: f.previous_filename,
           status: statusMap[f.status] || 'modified',

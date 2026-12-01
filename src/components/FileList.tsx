@@ -27,6 +27,7 @@ export function FileList({ files, active, onOpen }: { files: FileChange[]; activ
                 <span className="name">{f.path.slice(slash + 1)}</span>
                 {slash > 0 && <span className="dir">{f.path.slice(0, slash)}</span>}
               </span>
+              {f.submodule && <span className="badge" title="Submodule: the commit it points to changed">submodule</span>}
               {(f.additions > 0 || f.deletions > 0) && (
                 <span className="fstat">
                   {f.additions > 0 && <span className="add">+{f.additions}</span>}

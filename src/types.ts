@@ -30,6 +30,8 @@ export interface FileChange {
   additions: number;
   deletions: number;
   binary?: boolean;
+  /** Set when the path is a submodule; the change moves its commit pointer. */
+  submodule?: { from?: string; to?: string; dirty?: boolean };
   /** Unified diff hunks (starting at the first @@ line). */
   patch?: string;
   truncated?: boolean;
@@ -49,6 +51,25 @@ export interface CommitDetail {
   webUrl?: string;
 }
 
+export interface Submodule {
+  /** Path inside the repo, with forward slashes. */
+  path: string;
+  name: string;
+  url?: string;
+  branch?: string;
+  /** Commit the repo records for the submodule. */
+  sha: string;
+  /** Commit checked out in the submodule folder (local repos). */
+  headSha?: string;
+  state: 'clean' | 'uninitialized' | 'moved' | 'dirty' | 'conflict';
+}
+
+export interface SubmoduleLog {
+  added: Commit[];
+  removed: Commit[];
+  missing?: string;
+}
+
 export interface RepoInfo {
   kind: ProviderKind;
   /** Short display name, e.g. "react" */
@@ -60,6 +81,7 @@ export interface RepoInfo {
   refs: Ref[];
   remotes?: { name: string; url: string }[];
   changes?: number;
+  submodules?: Submodule[];
   webUrl?: string;
   /** Set when not all branches could be loaded (rate limits etc). */
   note?: string;
@@ -78,7 +100,11 @@ export interface Provider {
   getCommit(sha: string): Promise<CommitDetail>;
   getWorkingChanges?(): Promise<FileChange[]>;
   checkout?(ref: Ref): Promise<void>;
-  action?(name: 'fetch' | 'pull' | 'push'): Promise<string>;
+  action?(name: 'fetch' | 'pull' | 'push' | 'submodule-update'): Promise<string>;
+  /** Commits a submodule pointer change brings in (local repos). */
+  submoduleLog?(sub: string, from?: string, to?: string): Promise<SubmoduleLog>;
+  /** Route that opens a submodule as its own tab. */
+  submoduleRoute?(sub: string): string | undefined;
   commitUrl?(sha: string): string | undefined;
   branchUrl?(ref: Ref): string | undefined;
 }
