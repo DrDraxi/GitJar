@@ -1,6 +1,8 @@
 // GitJar web: `npm run build:web`, then `npx wrangler deploy` from this folder.
 {
   "name": "gitjar",
+  // The Cloudflare account that holds jares.io (not a secret).
+  "account_id": "d61dcbde992cb74051bdca25091ea4d0",
   "main": "index.js",
   "compatibility_date": "2026-11-01",
   // Served at https://git.jares.io (the jares.io zone must be on the same Cloudflare account).
