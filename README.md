@@ -60,7 +60,7 @@ To use local repos from a browser, run the app's backend on its own: `gitjar --s
 1. Put the GitHub App's client ID in `github-app.json` and in `worker/wrangler.jsonc` (`GITHUB_CLIENT_ID`).
 2. In the GitHub App's settings, generate a client secret, then from `worker/`: `npx wrangler secret put GITHUB_CLIENT_SECRET` and paste it.
 3. `npm run deploy:web` (builds the site and deploys the worker).
-4. Add the site's address (e.g. `https://gitjar.<you>.workers.dev/`) as a **Callback URL** in the GitHub App.
+4. Add the site's address (`https://git.jares.io/`, set in `worker/wrangler.jsonc`) as a **Callback URL** in the GitHub App.
 
 Links are shareable:
 

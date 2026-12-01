@@ -3,6 +3,9 @@
   "name": "gitjar",
   "main": "index.js",
   "compatibility_date": "2026-11-01",
+  // Served at https://git.jares.io (the jares.io zone must be on the same Cloudflare account).
+  "routes": [{ "pattern": "git.jares.io", "custom_domain": true }],
+  "workers_dev": false,
   "assets": {
     "directory": "../dist",
     "binding": "ASSETS",
