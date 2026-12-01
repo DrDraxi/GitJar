@@ -77,7 +77,7 @@ export function App() {
 
   useEffect(() => {
     const t = tabs.find((x) => x.route === active);
-    document.title = t ? `${t.label} · git-jares` : 'git-jares';
+    document.title = t ? `${t.label} · GitJar` : 'GitJar';
     desktop?.win.setTitle(document.title).catch(() => {}); // taskbar / Alt+Tab name
   }, [tabs, active]);
 

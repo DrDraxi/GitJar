@@ -1,4 +1,4 @@
-# git-jares
+# GitJar
 
 A clean, fast git GUI. It works as a **desktop app** for your local repositories, and as a **website** for a quick look at any GitHub or GitLab repo's branches.
 
@@ -13,7 +13,7 @@ A clean, fast git GUI. It works as a **desktop app** for your local repositories
 
 ## Install
 
-Download `git-jares_<version>_x64-setup.exe` from the Releases page and run it. It installs for your user only (no admin rights), adds a Start menu entry, and uses the WebView2 runtime that ships with Windows 10/11. You need `git` on your PATH.
+Download `GitJar_<version>_x64-setup.exe` from the Releases page and run it. It installs for your user only (no admin rights), adds a Start menu entry, and uses the WebView2 runtime that ships with Windows 10/11. You need `git` on your PATH.
 
 ## Build from source
 
@@ -24,7 +24,7 @@ npm install
 npm run dev          # desktop app with hot reload (Tauri)
 npm run dev:browser  # the UI in a normal browser at http://localhost:5173, with local repo access
 npm run build        # installer: src-tauri/target/release/bundle/nsis/
-npm run build:app    # just the app: src-tauri/target/release/git-jares.exe
+npm run build:app    # just the app: src-tauri/target/release/gitjar.exe
 npm run build:web    # static web version in dist/
 ```
 
@@ -45,13 +45,13 @@ The start screen lists repositories on this computer:
 - **Folders you add** (Add folder, or `gjar` in a folder of projects) are scanned up to 3 levels deep.
 - **Found automatically:** your home folder is scanned (4 levels deep, skipping things like `node_modules`, `AppData` and package-manager folders) on first run and then at most once a day. Rescan runs it again.
 
-Settings are kept in `~/.git-jares/config.json`.
+Settings are kept in `~/.gitjar/config.json`.
 
 ## Web-only ("peek") mode
 
 `npm run build:web` produces a static site in `dist/` that you can host anywhere (GitHub Pages, Cloudflare Pages, Netlify…). There the "Local repository" card is disabled, but GitHub and GitLab work straight from the browser.
 
-To use local repos from a browser, run the app's backend on its own: `git-jares --serve --dist <path to dist>` (or `npm run serve`) and open http://localhost:7420.
+To use local repos from a browser, run the app's backend on its own: `gitjar --serve --dist <path to dist>` (or `npm run serve`) and open http://localhost:7420.
 
 Links are shareable:
 
@@ -61,7 +61,7 @@ Links are shareable:
 
 ## Tokens
 
-Tokens are optional. In the desktop app (or `--serve`), git-jares borrows the token of your signed-in **`gh`** CLI (and **`glab`**, if installed) automatically. It asks for it each time and keeps it in memory only, so `gh auth logout` or switching accounts takes effect right away. A token you type in on the start screen takes priority. Typed-in tokens are stored in the browser's localStorage on that device. Either kind is sent only to the API it belongs to.
+Tokens are optional. In the desktop app (or `--serve`), GitJar borrows the token of your signed-in **`gh`** CLI (and **`glab`**, if installed) automatically. It asks for it each time and keeps it in memory only, so `gh auth logout` or switching accounts takes effect right away. A token you type in on the start screen takes priority. Typed-in tokens are stored in the browser's localStorage on that device. Either kind is sent only to the API it belongs to.
 
 - **GitHub:** a fine-grained token with read-only *Contents* and *Metadata*. Without one, GitHub allows 60 requests an hour, so only the default branch plus 8 others are loaded. With one, the 50 most recently updated branches are loaded.
 - **GitLab:** a personal access token with `read_api`, saved per host.

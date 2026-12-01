@@ -1,6 +1,6 @@
 //! Borrow the token of an already signed-in `gh` / `glab` CLI, so private repos
 //! work without asking for a token. It's handed only to the UI on this machine
-//! and never written anywhere by git-jares.
+//! and never written anywhere by GitJar.
 
 use crate::git::quiet;
 use serde_json::{json, Value};
