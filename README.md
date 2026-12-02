@@ -69,22 +69,35 @@ Links are shareable:
 - `#/gitea/<host>/<owner>/<repo>` (Gitea and Forgejo, e.g. `#/gitea/codeberg.org/forgejo/forgejo`)
 - `#/local/<url-encoded path>` (desktop / `--serve` only)
 
+## Connections
+
+The start screen has one field that opens anything: a repo link, `owner/repo` (GitHub), or a folder path. Everything you've set up is listed as **connections**, each with its own sign-in or token and a searchable list of its repositories:
+
+- several **GitHub accounts** (each signed in on its own, or with a token, or your `gh` login),
+- **GitHub organizations** as their own entry, seen through one of your accounts (or just their public repos, with no account),
+- any number of **GitLab** and **Gitea / Forgejo** servers, or several accounts on one server.
+
+With nothing set up, the start screen shows a big panel per provider. Once there's one connection, they're tabs, and **+ Add** opens a dialog to pick a provider. In a GitHub account's list, pick an owner chip and **Give … its own tab** to split an organization out. Connections are kept in localStorage; settings from older versions (the GitHub sign-in, saved tokens) are moved over on first start.
+
+When you open a repo, GitJar tries the connections for that host (the ones for the repo's owner first) and moves to the next when the repo isn't visible with one.
+
 ## Signing in to GitHub
 
 In the desktop app (or `--serve`), **Sign in with GitHub** on the start screen shows a code that you approve on github.com, like `gh auth login`. On the web version it's the usual GitHub sign-in page. That unlocks private repos and all branches, and lifts the 60-requests-an-hour limit.
 
-- It uses the GitJar GitHub App, which can only **read** repository contents. It sees private repos only on accounts where the app is installed (the start screen links to the install page).
+- It uses the GitJar GitHub App, which can only **read** repository contents. It sees private repos only on accounts and organizations where the app is installed (the start screen links to the install page). So adding an organization means installing GitJar on it; its repos then show up in your account's list.
+- You can sign in several accounts. GitHub signs in whichever account the browser is using, so switch accounts on github.com before adding another one (the web version shows GitHub's account picker).
 - The desktop app keeps the sign-in in the system credential store (Windows Credential Manager, macOS Keychain); the web version keeps it in that browser's localStorage. The access token lasts 8 hours and is renewed automatically; the renewal lasts 6 months.
-- **Sign out** forgets it on this computer. To revoke it on GitHub as well, use [Authorized GitHub Apps](https://github.com/settings/apps/authorizations).
+- Removing the connection signs it out on this computer. To revoke it on GitHub as well, use [Authorized GitHub Apps](https://github.com/settings/apps/authorizations).
 - The app's client ID lives in `github-app.json` (`clientId`, plus `appSlug` for the install link). It isn't a secret. To build against your own GitHub App, set `GITJAR_GITHUB_CLIENT_ID` when building.
 
 ## Tokens
 
-Tokens are optional, and a GitHub sign-in replaces them. GitJar tries what it has in this order and moves to the next when a repo isn't visible: the GitHub sign-in, a token you typed in, then your signed-in **`gh`** CLI. The `gh` (and **`glab`**) token is borrowed each time and kept in memory only, so `gh auth logout` or switching accounts takes effect right away. Typed-in tokens are stored in the browser's localStorage on that device. Every token is sent only to the API it belongs to.
+Tokens are optional, and a GitHub sign-in replaces them. Each token is its own connection (checked against the server when you add it). For a repo, GitJar tries sign-ins, then typed-in tokens, then your signed-in **`gh`** CLI. The `gh` (and **`glab`**) token is borrowed each time and kept in memory only, so `gh auth logout` or switching accounts takes effect right away. Typed-in tokens are stored in the browser's localStorage on that device. Every token is sent only to the API it belongs to.
 
 - **GitHub:** a fine-grained token with read-only *Contents* and *Metadata*. Without any token, GitHub allows 60 requests an hour, so only the default branch plus 8 others are loaded. With one, the 50 most recently updated branches are loaded.
-- **GitLab:** a personal access token with `read_api`, saved per host.
-- **Gitea / Forgejo:** an access token with `read:repository` (Settings → Applications), saved per host. There is no CLI login to borrow here.
+- **GitLab:** a personal access token with `read_api`.
+- **Gitea / Forgejo:** an access token with `read:repository` and `read:user` (Settings → Applications). There is no CLI login to borrow here.
 
 ## How it fits together
 

@@ -7,6 +7,9 @@
 //   endpoint needs the app's secret and blocks browser calls, so the small
 //   worker that hosts the site (worker/index.js) does that one exchange. The
 //   tokens are kept in this browser's localStorage and refreshed silently.
+//
+// Several accounts can be signed in at once. Each call names the account (its
+// GitHub login); the list of accounts lives with the connections (connections.ts).
 import appConfig from '../../github-app.json';
 import { call, localAvailable } from '../providers/local';
 
@@ -49,7 +52,9 @@ const changed = () => listeners.forEach((cb) => cb());
 
 // ---------------------------------------------------------------- web flavour
 
-const WEB_KEY = 'gj.github.auth';
+/** Before multiple accounts: one sign-in under this key. */
+const LEGACY_WEB_KEY = 'gj.github.auth';
+const webKey = (login: string) => `${LEGACY_WEB_KEY}:${login.toLowerCase()}`;
 const PENDING_KEY = 'gj.github.pending';
 
 interface WebAuth {
@@ -67,14 +72,16 @@ const authUrl = (path: string) => new URL(appConfig.webAuthUrl.replace(/\/$/, ''
 /** The page GitHub sends the user back to: this page, without query or hash. */
 const redirectUri = () => location.origin + location.pathname;
 
-function readWeb(): WebAuth | null {
+function readKey(key: string): WebAuth | null {
   try {
-    return JSON.parse(localStorage.getItem(WEB_KEY) || 'null');
+    return JSON.parse(localStorage.getItem(key) || 'null');
   } catch {
     return null;
   }
 }
-const writeWeb = (a: WebAuth | null) => (a ? localStorage.setItem(WEB_KEY, JSON.stringify(a)) : localStorage.removeItem(WEB_KEY));
+const readWeb = (login: string) => (login ? readKey(webKey(login)) : null);
+const writeWeb = (login: string, a: WebAuth | null) =>
+  a ? localStorage.setItem(webKey(a.login), JSON.stringify(a)) : localStorage.removeItem(webKey(login));
 
 function fromTokenResponse(v: any, prev?: Pick<WebAuth, 'login' | 'avatar_url'>): Omit<WebAuth, 'login'> & Partial<WebAuth> {
   const t = Date.now();
@@ -102,7 +109,8 @@ async function postAuth(path: string, body: Record<string, string>): Promise<any
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const randomString = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
 
-async function webStart() {
+/** `another`: ask GitHub to show its account picker instead of reusing the signed-in account. */
+async function webStart(another = false) {
   const state = randomString();
   const verifier = randomString();
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
@@ -113,6 +121,7 @@ async function webStart() {
   u.searchParams.set('state', state);
   u.searchParams.set('code_challenge', challenge);
   u.searchParams.set('code_challenge_method', 'S256');
+  if (another) u.searchParams.set('prompt', 'select_account');
   location.assign(u.toString());
 }
 
@@ -121,11 +130,11 @@ let webError = '';
 /**
  * Call once at startup: when GitHub has just sent the user back here with
  * `?code=…`, swap it for tokens, then clean the address bar and return to the
- * page the sign-in started from.
+ * page the sign-in started from. Returns the account that signed in.
  */
-export async function completeWebSignIn(): Promise<void> {
+export async function completeWebSignIn(): Promise<GithubAuthStatus | null> {
   const q = new URLSearchParams(location.search);
-  if (!q.has('code') && !q.has('error')) return;
+  if (!q.has('code') && !q.has('error')) return null;
   let pending: { state: string; verifier: string; hash: string } | null = null;
   try {
     pending = JSON.parse(sessionStorage.getItem(PENDING_KEY) || 'null');
@@ -134,10 +143,10 @@ export async function completeWebSignIn(): Promise<void> {
   }
   sessionStorage.removeItem(PENDING_KEY);
   history.replaceState(null, '', location.pathname + (pending?.hash || location.hash));
-  if (!pending || q.get('state') !== pending.state) return; // not ours, or stale
+  if (!pending || q.get('state') !== pending.state) return null; // not ours, or stale
   if (q.has('error')) {
     webError = q.get('error') === 'access_denied' ? 'Sign-in was cancelled on GitHub.' : q.get('error_description') || 'GitHub sign-in failed.';
-    return;
+    return null;
   }
   try {
     const v = await postAuth('/token', { code: q.get('code')!, code_verifier: pending.verifier, redirect_uri: redirectUri() });
@@ -145,30 +154,32 @@ export async function completeWebSignIn(): Promise<void> {
     const user = await fetch('https://api.github.com/user', {
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${v.access_token}` },
     }).then((r) => (r.ok ? r.json() : Promise.reject(new Error('Couldn\'t read your GitHub profile.'))));
-    writeWeb({ ...fromTokenResponse(v), login: user.login, avatar_url: user.avatar_url });
+    writeWeb(user.login, { ...fromTokenResponse(v), login: user.login, avatar_url: user.avatar_url });
     changed();
+    return webStatus(user.login);
   } catch (e) {
     webError = (e as Error).message;
+    return null;
   }
 }
 
 /** Only one refresh at a time, across tabs too: refresh tokens are single use. */
-async function withLock<T>(fn: () => Promise<T>): Promise<T> {
+async function withLock<T>(login: string, fn: () => Promise<T>): Promise<T> {
   const locks = (navigator as Navigator & { locks?: LockManager }).locks;
-  return locks ? locks.request('gj-github-refresh', fn) : fn();
+  return locks ? locks.request('gj-github-refresh:' + login.toLowerCase(), fn) : fn();
 }
 
-async function webToken(): Promise<string> {
-  const cur = readWeb();
+async function webToken(login: string): Promise<string> {
+  const cur = readWeb(login);
   if (!cur) return '';
   if (!cur.expires_at || cur.expires_at > Date.now() + 120_000) return cur.access_token;
-  return withLock(async () => {
-    const a = readWeb(); // another tab may have refreshed it meanwhile
+  return withLock(login, async () => {
+    const a = readWeb(login); // another tab may have refreshed it meanwhile
     if (!a) return '';
     if (!a.expires_at || a.expires_at > Date.now() + 120_000) return a.access_token;
     const usable = a.expires_at > Date.now() ? a.access_token : '';
     if (!a.refresh_token || (a.refresh_expires_at && a.refresh_expires_at <= Date.now())) {
-      writeWeb(null);
+      writeWeb(login, null);
       changed();
       return '';
     }
@@ -176,12 +187,12 @@ async function webToken(): Promise<string> {
       const v = await postAuth('/refresh', { refresh_token: a.refresh_token });
       if (!v.access_token) {
         // GitHub said no: the sign-in is over.
-        writeWeb(null);
+        writeWeb(login, null);
         changed();
         return '';
       }
       const next = { ...fromTokenResponse(v), login: a.login, avatar_url: a.avatar_url };
-      writeWeb(next);
+      writeWeb(login, next);
       return next.access_token;
     } catch {
       return usable; // offline: keep the old one while it lasts
@@ -189,12 +200,22 @@ async function webToken(): Promise<string> {
   });
 }
 
-function webStatus(): GithubAuthStatus {
-  const a = readWeb();
-  const alive = a && (!a.refresh_expires_at || a.refresh_expires_at > Date.now() || !a.expires_at || a.expires_at > Date.now());
-  return alive
+const webAlive = (a: WebAuth) => !a.refresh_expires_at || a.refresh_expires_at > Date.now() || !a.expires_at || a.expires_at > Date.now();
+
+function webStatus(login: string): GithubAuthStatus {
+  const a = readWeb(login);
+  return a && webAlive(a)
     ? { configured: true, signedIn: true, login: a.login, avatarUrl: a.avatar_url, installUrl }
     : { configured: true, signedIn: false, installUrl };
+}
+
+/** Moves the one sign-in older versions kept to its per-account key. */
+function webMigrate(): GithubAuthStatus {
+  const old = readKey(LEGACY_WEB_KEY);
+  localStorage.removeItem(LEGACY_WEB_KEY);
+  if (!old?.login || !webAlive(old)) return { configured: true, signedIn: false, installUrl };
+  writeWeb(old.login, old);
+  return webStatus(old.login);
 }
 
 // -------------------------------------------------------------------- public
@@ -206,27 +227,37 @@ export async function authMode(): Promise<'device' | 'redirect' | null> {
 }
 
 export const githubAuth = {
-  async status(): Promise<GithubAuthStatus> {
+  /** Whether `account` is still signed in. With no account: only whether sign-in is available here. */
+  async status(account = ''): Promise<GithubAuthStatus> {
     const mode = await authMode();
-    if (mode === 'redirect') return webStatus();
+    if (mode === 'redirect') return webStatus(account);
     if (mode !== 'device') return OFF;
     try {
-      return await call<GithubAuthStatus>('github-auth/status');
+      return await call<GithubAuthStatus>('github-auth/status', { account });
     } catch {
       return OFF;
     }
   },
 
-  /** The signed-in user's access token, or '' (refreshed when needed). */
-  async token(): Promise<string> {
+  /** `account`'s access token, or '' (refreshed when needed). */
+  async token(account: string): Promise<string> {
+    if (!account) return '';
     const mode = await authMode();
-    if (mode === 'redirect') return webToken();
+    if (mode === 'redirect') return webToken(account);
     if (mode !== 'device') return '';
     try {
-      return (await call<{ token: string | null }>('github-auth/token')).token || '';
+      return (await call<{ token: string | null }>('github-auth/token', { account })).token || '';
     } catch {
       return '';
     }
+  },
+
+  /** The sign-in an older version saved (just one account), moved to its own entry. */
+  async migrateLegacy(): Promise<GithubAuthStatus> {
+    const mode = await authMode();
+    if (mode === 'redirect') return webMigrate();
+    if (mode !== 'device') return OFF;
+    return call<GithubAuthStatus>('github-auth/migrate');
   },
 
   /** An error from coming back from github.com, shown once. */
@@ -248,14 +279,10 @@ export const githubAuth = {
     return r;
   },
 
-  async signOut(): Promise<GithubAuthStatus> {
-    if ((await authMode()) === 'redirect') {
-      writeWeb(null);
-      changed();
-      return webStatus();
-    }
-    const r = await call<GithubAuthStatus>('github-auth/sign-out');
+  async signOut(account: string): Promise<void> {
+    if (!account) return;
+    if ((await authMode()) === 'redirect') writeWeb(account, null);
+    else await call('github-auth/sign-out', { account }).catch(() => {});
     changed();
-    return r;
   },
 };

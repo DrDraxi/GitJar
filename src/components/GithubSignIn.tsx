@@ -1,30 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import { authMode, githubAuth, type DeviceCode, type GithubAuthStatus } from '../lib/githubAuth';
-import { Avatar } from './Avatar';
 import { IconHub } from './icons';
 
 /**
- * The "Sign in with GitHub" block on the start screen. Renders nothing when this
- * build has no GitHub App configured (or there's no backend to run the flow).
+ * "Sign in with GitHub": adds a GitHub account. Renders nothing when this build
+ * has no GitHub App configured (or there's no backend to run the flow).
+ * `another`: there's already an account, so say how to pick a different one.
  */
-export function GithubSignIn({ onChange }: { onChange?: (s: GithubAuthStatus) => void }) {
-  const [status, setStatus] = useState<GithubAuthStatus | null>(null);
+export function GithubSignIn({ onSignedIn, another, label }: {
+  onSignedIn: (s: GithubAuthStatus) => void; another?: boolean; label?: string;
+}) {
+  const [configured, setConfigured] = useState<boolean | null>(null);
   const [code, setCode] = useState<DeviceCode | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [copied, setCopied] = useState(false);
   const [mode, setMode] = useState<'device' | 'redirect' | null>(null);
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-
-  const update = (s: GithubAuthStatus) => {
-    setStatus(s);
-    onChangeRef.current?.(s);
-  };
+  const done = useRef(onSignedIn);
+  done.current = onSignedIn;
 
   useEffect(() => {
     authMode().then(setMode);
-    githubAuth.status().then(update);
+    githubAuth.status().then((s) => setConfigured(s.configured));
     setErr(githubAuth.takeWebError());
   }, []);
 
@@ -47,7 +44,7 @@ export function GithubSignIn({ onChange }: { onChange?: (s: GithubAuthStatus) =>
         if (!live) return;
         if (r.status === 'done') {
           setCode(null);
-          update({ configured: true, signedIn: true, login: r.login, avatarUrl: r.avatarUrl, installUrl: r.installUrl });
+          done.current({ configured: true, signedIn: true, login: r.login, avatarUrl: r.avatarUrl, installUrl: r.installUrl });
           return;
         }
         if (r.status === 'expired') {
@@ -74,13 +71,13 @@ export function GithubSignIn({ onChange }: { onChange?: (s: GithubAuthStatus) =>
     };
   }, [code]);
 
-  if (!status?.configured) return null;
+  if (!configured) return null;
 
   async function start() {
     setErr('');
     setBusy(true);
     try {
-      if (mode === 'redirect') return await githubAuth.startRedirect(); // leaves the page
+      if (mode === 'redirect') return await githubAuth.startRedirect(!!another); // leaves the page
       const c = await githubAuth.start();
       setCode(c);
       copyAndOpen(c);
@@ -103,27 +100,6 @@ export function GithubSignIn({ onChange }: { onChange?: (s: GithubAuthStatus) =>
     a.remove();
   }
 
-  async function signOut() {
-    update(await githubAuth.signOut());
-  }
-
-  if (status.signedIn) {
-    return (
-      <div className="signin">
-        <div className="signin-line">
-          <Avatar name={status.login || '?'} url={status.avatarUrl} size={20} />
-          <span>Signed in as <b>{status.login}</b></span>
-          <button className="link-btn" onClick={signOut}>Sign out</button>
-        </div>
-        {status.installUrl && (
-          <p className="muted small">
-            Private repo not showing? <a href={status.installUrl} target="_blank" rel="noopener">Install GitJar</a> on the account that owns it.
-          </p>
-        )}
-      </div>
-    );
-  }
-
   if (code) {
     return (
       <div className="signin device">
@@ -133,7 +109,10 @@ export function GithubSignIn({ onChange }: { onChange?: (s: GithubAuthStatus) =>
           <button className="btn small primary" onClick={() => copyAndOpen(code)}>{copied ? 'Open GitHub again' : 'Copy code & open GitHub'}</button>
           <button className="btn small" onClick={() => { setCode(null); setErr(''); }}>Cancel</button>
         </div>
-        <p className="muted small">{copied ? 'The code is on your clipboard. ' : ''}Waiting for you to approve it at {code.verificationUri.replace(/^https?:\/\//, '')}…</p>
+        <p className="muted small">
+          {copied ? 'The code is on your clipboard. ' : ''}Waiting for you to approve it at {code.verificationUri.replace(/^https?:\/\//, '')}…
+          {another && <> Make sure the browser is signed in to the GitHub account you want to add.</>}
+        </p>
         {err && <p className="field-err">{err}</p>}
       </div>
     );
@@ -141,9 +120,12 @@ export function GithubSignIn({ onChange }: { onChange?: (s: GithubAuthStatus) =>
 
   return (
     <div className="signin">
-      <button className="btn wide github-signin" disabled={busy} onClick={start}>
-        <IconHub size={15} /> {busy ? 'Contacting GitHub…' : 'Sign in with GitHub'}
+      <button className="btn primary wide github-signin" disabled={busy} onClick={start}>
+        <IconHub size={15} /> {busy ? 'Contacting GitHub…' : label || 'Sign in with GitHub'}
       </button>
+      {another && mode === 'device' && (
+        <p className="muted small">GitHub adds whichever account your browser is signed in to. To add another one, switch accounts on github.com first.</p>
+      )}
       {err && <p className="field-err">{err}</p>}
     </div>
   );

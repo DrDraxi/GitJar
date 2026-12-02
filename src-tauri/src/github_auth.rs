@@ -7,6 +7,11 @@
 //! (Windows Credential Manager, macOS Keychain, Linux keyutils) and the UI only
 //! ever gets the short-lived access token. Device-flow tokens can be refreshed
 //! without a client secret, so the app ships no secret at all.
+//!
+//! Several GitHub accounts can be signed in at once: each is kept in its own
+//! credential entry, `github.com:<login>`. The UI keeps the list of accounts
+//! (its connections) and names the one it wants. Versions before 0.5 kept a
+//! single sign-in under `github.com`; `migrate` moves that one over.
 
 use crate::git::{ApiError, Result};
 use serde::{Deserialize, Serialize};
@@ -16,7 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CONFIG: &str = include_str!("../../github-app.json");
 const KEYRING_SERVICE: &str = "GitJar";
-const KEYRING_USER: &str = "github.com";
+/// The single entry used before multiple accounts were supported.
+const LEGACY_USER: &str = "github.com";
 const USER_AGENT: &str = concat!("GitJar/", env!("CARGO_PKG_VERSION"));
 
 /// Refresh tokens are single use, so only one refresh may run at a time.
@@ -53,24 +59,53 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn entry() -> Option<keyring::Entry> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
+/// GitHub logins are letters, digits and single hyphens; anything else isn't one.
+fn valid_login(l: &str) -> bool {
+    !l.is_empty() && l.len() <= 39 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-fn load() -> Option<Stored> {
-    serde_json::from_str(&entry()?.get_password().ok()?).ok()
+fn entry_user(account: &str) -> String {
+    format!("{LEGACY_USER}:{}", account.to_ascii_lowercase())
+}
+
+fn entry(user: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, user).ok()
+}
+
+fn load_user(user: &str) -> Option<Stored> {
+    serde_json::from_str(&entry(user)?.get_password().ok()?).ok()
+}
+
+fn load(account: &str) -> Option<Stored> {
+    if !valid_login(account) {
+        return None;
+    }
+    load_user(&entry_user(account))
 }
 
 fn save(s: &Stored) -> Result<()> {
-    let e = entry().ok_or_else(|| ApiError::server("The system credential store isn't available"))?;
+    if !valid_login(&s.login) {
+        return Err(ApiError::server("GitHub didn't say which account signed in"));
+    }
+    let e = entry(&entry_user(&s.login)).ok_or_else(|| ApiError::server("The system credential store isn't available"))?;
     e.set_password(&serde_json::to_string(s).unwrap())
         .map_err(|err| ApiError::server(format!("Couldn't save the GitHub sign-in: {err}")))
 }
 
-fn forget() {
-    if let Some(e) = entry() {
+fn forget_user(user: &str) {
+    if let Some(e) = entry(user) {
         let _ = e.delete_credential();
     }
+}
+
+fn forget(account: &str) {
+    if valid_login(account) {
+        forget_user(&entry_user(account));
+    }
+}
+
+fn alive(s: &Stored) -> bool {
+    s.refresh_expires_at.map_or(true, |t| t > now()) || s.expires_at.map_or(true, |t| t > now())
 }
 
 /// Uses the system's TLS (SChannel on Windows), so certificates trusted by
@@ -136,17 +171,31 @@ fn signed_in_json(s: &Stored) -> Value {
     json!({ "configured": true, "signedIn": true, "login": s.login, "avatarUrl": s.avatar_url, "installUrl": install_url() })
 }
 
-/// Who is signed in (never includes the token).
-pub fn status() -> Value {
+/// Whether `account` is still signed in here (never includes the token). With
+/// no account, only says whether sign-in is available in this build.
+pub fn status(account: &str) -> Value {
     if client_id().is_none() {
         return json!({ "configured": false, "signedIn": false });
     }
-    match load() {
-        Some(s) if s.refresh_expires_at.map_or(true, |t| t > now()) || s.expires_at.map_or(true, |t| t > now()) => {
-            signed_in_json(&s)
-        }
-        _ => json!({ "configured": true, "signedIn": false }),
+    match load(account) {
+        Some(s) if alive(&s) => signed_in_json(&s),
+        _ => json!({ "configured": true, "signedIn": false, "installUrl": install_url() }),
     }
+}
+
+/// Moves a sign-in saved by an older version (one account only) to its own
+/// per-account entry, and says who it was. `signedIn: false` when there was none.
+pub fn migrate() -> Value {
+    let _guard = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(old) = load_user(LEGACY_USER) else {
+        return json!({ "configured": client_id().is_some(), "signedIn": false });
+    };
+    if !alive(&old) || save(&old).is_err() {
+        forget_user(LEGACY_USER);
+        return json!({ "configured": client_id().is_some(), "signedIn": false });
+    }
+    forget_user(LEGACY_USER);
+    signed_in_json(&old)
 }
 
 /// Step 1: ask GitHub for a code the user approves on github.com/login/device.
@@ -202,15 +251,15 @@ pub fn poll(device_code: &str) -> Result<Value> {
     }
 }
 
-/// The current access token for the UI, refreshed first if it's about to expire.
-/// `{ token: null }` when not signed in or the sign-in can no longer be renewed.
-pub fn token() -> Value {
+/// `account`'s current access token for the UI, refreshed first if it's about to
+/// expire. `{ token: null }` when not signed in or the sign-in can no longer be renewed.
+pub fn token(account: &str) -> Value {
     let none = json!({ "token": null });
     if client_id().is_none() {
         return none;
     }
     let _guard = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(s) = load() else { return none };
+    let Some(s) = load(account) else { return none };
     let fresh = s.expires_at.map_or(true, |t| t > now() + 120);
     let s = if fresh {
         s
@@ -219,7 +268,7 @@ pub fn token() -> Value {
             Ok(n) => n,
             Err(Some(())) => {
                 // GitHub refused the refresh token: the sign-in is over.
-                forget();
+                forget(account);
                 return none;
             }
             // Offline etc.: hand out the old token while it's still valid.
@@ -250,12 +299,12 @@ fn refresh(s: &Stored) -> std::result::Result<Stored, Option<()>> {
     Ok(n)
 }
 
-/// Forget the sign-in on this computer. (Revoking it on GitHub needs the app's
-/// secret, so that's done at github.com/settings/apps/authorizations.)
-pub fn sign_out() -> Value {
+/// Forget `account`'s sign-in on this computer. (Revoking it on GitHub needs the
+/// app's secret, so that's done at github.com/settings/apps/authorizations.)
+pub fn sign_out(account: &str) -> Value {
     let _guard = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
-    forget();
-    status()
+    forget(account);
+    status(account)
 }
 
 /// Install link for private repos, when the app's URL name is configured.

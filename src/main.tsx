@@ -1,11 +1,12 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
-import { completeWebSignIn } from './lib/githubAuth';
+import { initConnections } from './lib/connections';
 import './styles.css';
 
-// Coming back from github.com after signing in? Finish that before routing.
-await completeWebSignIn();
+// Turn what older versions saved into connections, and finish a sign-in that
+// just came back from github.com, before anything asks for a token.
+await initConnections();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

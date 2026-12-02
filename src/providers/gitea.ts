@@ -1,7 +1,7 @@
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
 import { parseGitDiff } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
-import { resolveToken } from '../lib/store';
+import { resolveTokens } from '../lib/connections';
 
 // Gitea and Forgejo (Codeberg) share the same /api/v1 REST API.
 export const DEFAULT_GITEA_HOST = 'codeberg.org';
@@ -31,23 +31,37 @@ export function parseGiteaInput(input: string, fallbackHost = DEFAULT_GITEA_HOST
 const PAGE = 50; // Gitea's default MAX_RESPONSE_ITEMS; larger limits are silently capped
 
 export function giteaProvider(host: string, owner: string, repo: string): Provider {
-  const tokenP = resolveToken('gitea', host);
   const api = `https://${host}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const web = `https://${host}/${owner}/${repo}`;
+  /** The token that last worked for this repo; tried first next time. */
+  let preferred: string | null = null;
 
   async function req(path: string): Promise<Response> {
-    const { token } = await tokenP;
-    let res: Response;
-    try {
-      res = await fetch(api + path, { headers: token ? { Authorization: `token ${token}` } : {} });
-    } catch {
-      throw new Error(
-        `Could not reach ${host}. Check the host name. A self-hosted server must allow browser access: set ENABLED = true under [cors] in its app.ini.`,
-      );
+    // Every token for this host, best first; on 401/404 try the next one.
+    const list = await resolveTokens('gitea', host, owner);
+    const tries = list.length ? [...list] : [{ token: '', source: 'none' as const, label: undefined }];
+    const pi = tries.findIndex((t) => t.token === preferred);
+    if (pi > 0) tries.unshift(...tries.splice(pi, 1));
+    let res!: Response;
+    let token = '';
+    let label: string | undefined;
+    for (let i = 0; i < tries.length; i++) {
+      ({ token, label } = tries[i]);
+      try {
+        res = await fetch(api + path, { headers: token ? { Authorization: `token ${token}` } : {} });
+      } catch {
+        throw new Error(
+          `Could not reach ${host}. Check the host name. A self-hosted server must allow browser access: set ENABLED = true under [cors] in its app.ini.`,
+        );
+      }
+      if (res.ok) {
+        preferred = token;
+        return res;
+      }
+      if (res.status !== 401 && res.status !== 404) break;
     }
-    if (res.ok) return res;
-    if (res.status === 401) throw new Error(token ? `${host} rejected the saved token.` : `This repository on ${host} needs a token.`);
-    if (res.status === 404) throw new Error(`Repository ${owner}/${repo} not found on ${host}${token ? '' : '. Private repos need a token'}.`);
+    if (res.status === 401) throw new Error(token ? `${host} rejected the saved token${label ? ` of ${label}` : ''}.` : `This repository on ${host} needs a token.`);
+    if (res.status === 404) throw new Error(`Repository ${owner}/${repo} not found on ${host}${token ? '' : '. Private repos need a token: add this server on the start screen'}.`);
     if (res.status === 429) throw new Error(`${host} rate limit reached. Try again shortly.`);
     let msg = `${host} request failed (${res.status})`;
     try {
