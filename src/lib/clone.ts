@@ -4,6 +4,29 @@ import { call } from '../providers/local';
 import { desktop } from './desktop';
 
 const LAST_PARENT = 'gj.clone.parent';
+const PROTOCOL = 'gj.clone.protocol';
+
+/**
+ * https: signed in with the repo's connection (and later fetch / pull / push
+ * use that connection too). ssh: the computer's SSH keys, no token involved.
+ */
+export type CloneProtocol = 'https' | 'ssh';
+
+export function getCloneProtocol(): CloneProtocol {
+  try {
+    return localStorage.getItem(PROTOCOL) === 'ssh' ? 'ssh' : 'https';
+  } catch {
+    return 'https';
+  }
+}
+
+export function setCloneProtocol(p: CloneProtocol) {
+  try {
+    localStorage.setItem(PROTOCOL, p);
+  } catch {
+    /* ignore */
+  }
+}
 
 /** An Authorization header value git can send for a token. */
 export const basicAuth = (user: string, pass: string) => 'Basic ' + btoa(`${user}:${pass}`);
@@ -16,7 +39,8 @@ export const canClone = !!desktop;
  * sign-in or token, and returns the new repo's path (null if cancelled). An
  * earlier clone of the same repo in that spot is reused.
  */
-export async function cloneRepo(src: CloneSource): Promise<{ path: string; existed: boolean } | null> {
+export async function cloneRepo(src: CloneSource, protocol: CloneProtocol = getCloneProtocol()): Promise<{ path: string; existed: boolean } | null> {
+  const ssh = protocol === 'ssh' && !!src.sshUrl;
   if (!desktop) throw new Error('Cloning needs the desktop app.');
   let last: string | undefined;
   try {
@@ -32,9 +56,20 @@ export async function cloneRepo(src: CloneSource): Promise<{ path: string; exist
     /* ignore */
   }
   try {
-    return await call<{ path: string; existed: boolean }>('clone', { url: src.url, parent, name: src.name, auth: src.auth });
+    return await call<{ path: string; existed: boolean }>('clone', ssh
+      ? { url: src.sshUrl, parent, name: src.name, auth: '' }
+      : { url: src.url, parent, name: src.name, auth: src.auth });
   } catch (e: any) {
     const msg: string = e.message || String(e);
+    if (ssh) {
+      if (/Host key verification failed/i.test(msg)) {
+        throw new Error(`${msg}\n\nThis computer hasn't trusted the server's SSH key yet. Run \`ssh -T ${src.sshUrl!.split(':')[0]}\` once in a terminal and accept it, then clone again.`);
+      }
+      if (/Permission denied \(publickey|Could not read from remote repository/i.test(msg)) {
+        throw new Error(`${msg}\n\nThe server didn't accept this computer's SSH key. Add your public key to your account on the server, or clone over HTTPS instead.`);
+      }
+      throw new Error(msg);
+    }
     if (/could not read Username|Authentication failed|terminal prompts disabled|Repository not found|403/i.test(msg)) {
       throw new Error(
         src.auth

@@ -2,6 +2,7 @@ import type { CommitDetail, FileChange, LocalOps, Provider, Ref, RepoData, Stash
 import { routeFor } from '../components/routes';
 import { parseGitDiff } from '../lib/diff';
 import { desktop } from '../lib/desktop';
+import { explainRemoteError, remoteCredentials, usedLabel } from '../lib/remoteAuth';
 
 /**
  * Ask the machine for something: straight to the Rust backend in the desktop
@@ -73,6 +74,7 @@ export function joinPath(root: string, sub: string): string {
 export function localProvider(path: string): Provider {
   let web: string | undefined;
   let root = path;
+  let remotes: { name: string; url: string }[] = [];
 
   return {
     kind: 'local',
@@ -86,6 +88,7 @@ export function localProvider(path: string): Provider {
       const origin = repo.remotes.find((r: any) => r.name === 'origin') ?? repo.remotes[0];
       web = webUrlFromRemote(origin?.url);
       root = repo.root;
+      remotes = repo.remotes ?? [];
       return {
         repo: {
           kind: 'local',
@@ -112,8 +115,15 @@ export function localProvider(path: string): Provider {
     },
 
     async action(name) {
-      const r = await call<{ output: string }>(name, { path });
-      return r.output;
+      if (name === 'submodule-update') return { output: (await call<{ output: string }>(name, { path })).output };
+      // Sign the request with the matching connection (falls back to the computer's git login).
+      const creds = await remoteCredentials(remotes);
+      try {
+        const r = await call<{ output: string; used: number | null }>(name, { path, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
+        return { output: r.output, via: usedLabel(creds, r.used) };
+      } catch (e: any) {
+        throw new Error(explainRemoteError(name, e.message || String(e), creds));
+      }
     },
 
     submoduleLog(sub, from, to) {

@@ -25,6 +25,11 @@ fn flag(args: &Value, name: &str) -> bool {
     args.get(name).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// The connections' sign-ins the UI offers for each https remote.
+fn remote_auths(args: &Value) -> Vec<git::RemoteAuth> {
+    args.get("remotes").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+
 fn out(r: Result<String>) -> Result<Value> {
     Ok(json!({ "output": r? }))
 }
@@ -67,9 +72,9 @@ pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
         "branch/rename" => out(wt::branch_rename(&repo()?, s(args, "from")?, s(args, "to")?)),
         "tag/create" => out(wt::tag_create(&repo()?, s(args, "name")?, s(args, "at")?)),
         "checkout" => Ok(json!({ "output": git::checkout(&repo()?, s(args, "ref")?, opt(args, "kind"))? })),
-        "fetch" => Ok(json!({ "output": git::fetch_all(&repo()?)? })),
-        "pull" => Ok(json!({ "output": git::pull(&repo()?)? })),
-        "push" => Ok(json!({ "output": git::push(&repo()?)? })),
+        "fetch" => to_json(git::fetch_all(&repo()?, &remote_auths(args))?),
+        "pull" => to_json(git::pull(&repo()?, &remote_auths(args))?),
+        "push" => to_json(git::push(&repo()?, &remote_auths(args))?),
         "submodule-update" => Ok(json!({ "output": git::update_submodules(&repo()?)? })),
         "submodule-log" => to_json(git::submodule_log(&repo()?, s(args, "sub")?, opt(args, "from"), opt(args, "to"))?),
         "clone" => {

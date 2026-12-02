@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData, ResetMode, Stash, WorkingCopy } from '../types';
 import { layoutGraph } from '../lib/graph';
-import { canClone, cloneRepo } from '../lib/clone';
+import { canClone, cloneRepo, getCloneProtocol, setCloneProtocol, type CloneProtocol } from '../lib/clone';
 import { routeFor } from './routes';
 import { CommitList, WIP_SHA } from './CommitList';
 import { DetailPanel } from './DetailPanel';
@@ -10,7 +10,7 @@ import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, typ
 import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
 import {
-  IconBranch, IconCherry, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
+  IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
   IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp,
 } from './icons';
 
@@ -497,9 +497,10 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     if (!provider.action) return;
     setBusy(name);
     try {
-      const out = await provider.action(name);
+      const { output, via } = await provider.action(name);
       const done = name === 'submodule-update' ? 'Submodules updated' : `${name[0].toUpperCase() + name.slice(1)} complete`;
-      toast('ok', out.trim().split('\n').slice(-1)[0] || done);
+      const last = output.trim().split('\n').slice(-1)[0] || done;
+      toast('ok', via ? `${last} · using ${via}` : last);
       await load(true);
     } catch (e: any) {
       toast('err', e.message);
@@ -522,11 +523,36 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     }
   }
 
-  async function clone() {
+  const [cloneProtocol, setProtocol] = useState<CloneProtocol>(getCloneProtocol);
+
+  function cloneOptions(e: React.MouseEvent) {
+    const pick = (p: CloneProtocol) => () => {
+      setCloneProtocol(p);
+      setProtocol(p);
+      clone(p);
+    };
+    openMenu(e, [
+      { heading: 'Clone with' },
+      {
+        label: 'HTTPS, with this connection',
+        icon: cloneProtocol === 'https' ? <IconCheck size={13} /> : undefined,
+        hint: 'Signs in with the connection you browsed it with. Fetch, pull and push in the clone use it too.',
+        onClick: pick('https'),
+      },
+      {
+        label: 'SSH, with your SSH keys',
+        icon: cloneProtocol === 'ssh' ? <IconCheck size={13} /> : undefined,
+        hint: 'Uses the SSH keys set up on this computer, for clone and everything after. No token involved.',
+        onClick: pick('ssh'),
+      },
+    ]);
+  }
+
+  async function clone(protocol: CloneProtocol = cloneProtocol) {
     if (!provider.cloneSource) return;
     setBusy('clone');
     try {
-      const done = await cloneRepo(await provider.cloneSource());
+      const done = await cloneRepo(await provider.cloneSource(), protocol);
       if (!done) return;
       toast('ok', done.existed ? `Already cloned at ${done.path}` : `Cloned to ${done.path}`);
       location.hash = routeFor.local(done.path);
@@ -580,9 +606,15 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             </>
           )}
           {canClone && provider.cloneSource && (
-            <button className="btn" disabled={!!busy || !data} onClick={clone} title="Clone it to a folder on this computer and open it">
-              {busy === 'clone' ? <><span className="loader tiny" /> Cloning…</> : <><IconDown size={15} /> Clone</>}
-            </button>
+            <span className="btn-split">
+              <button className="btn" disabled={!!busy || !data} onClick={() => clone()}
+                title={cloneProtocol === 'ssh' ? 'Clone over SSH with your SSH keys, and open it' : 'Clone over HTTPS with this connection’s sign-in, and open it'}>
+                {busy === 'clone' ? <><span className="loader tiny" /> Cloning…</> : <><IconDown size={15} /> Clone{cloneProtocol === 'ssh' ? ' (SSH)' : ''}</>}
+              </button>
+              <button className="btn caret" disabled={!!busy || !data} onClick={cloneOptions} title="Clone over HTTPS or SSH" aria-label="Clone options">
+                <IconChevron size={12} />
+              </button>
+            </span>
           )}
           <button className="icon-btn" disabled={loading} onClick={() => load(true)} title="Reload">
             <IconRefresh className={loading ? 'spin' : ''} />

@@ -105,7 +105,7 @@ export function giteaProvider(host: string, owner: string, repo: string): Provid
     async cloneSource() {
       const t = preferred ?? (await resolveTokens('gitea', host, owner))[0]?.token ?? '';
       // Gitea takes a token as the user name when the password is x-oauth-basic.
-      return { url: `${web}.git`, name: repo, auth: t ? basicAuth(t, 'x-oauth-basic') : '' };
+      return { url: `${web}.git`, sshUrl: `git@${host}:${owner}/${repo}.git`, name: repo, auth: t ? basicAuth(t, 'x-oauth-basic') : '' };
     },
 
     async load(): Promise<RepoData> {

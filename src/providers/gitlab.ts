@@ -69,7 +69,7 @@ export function gitlabProvider(host: string, projectPath: string): Provider {
     key: `${host}/${projectPath}`,
     async cloneSource() {
       const t = preferred ?? (await resolveTokens('gitlab', host, projectPath.split('/')[0]))[0]?.token ?? '';
-      return { url: `${web}.git`, name: projectPath.split('/').pop()!, auth: t ? basicAuth('oauth2', t) : '' };
+      return { url: `${web}.git`, sshUrl: `git@${host}:${projectPath}.git`, name: projectPath.split('/').pop()!, auth: t ? basicAuth('oauth2', t) : '' };
     },
 
     async load(): Promise<RepoData> {

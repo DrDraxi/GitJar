@@ -260,7 +260,7 @@ export function githubProvider(owner: string, repo: string): Provider {
     kind: 'github',
     async cloneSource() {
       const t = preferred ?? (await tokens())[0]?.token ?? '';
-      return { url: `${web}.git`, name: repo, auth: t ? basicAuth('x-access-token', t) : '' };
+      return { url: `${web}.git`, sshUrl: `git@github.com:${owner}/${repo}.git`, name: repo, auth: t ? basicAuth('x-access-token', t) : '' };
     },
     key: `${owner}/${repo}`,
 

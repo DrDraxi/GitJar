@@ -169,6 +169,22 @@ export function connectionDetail(c: Connection): string {
   return `${where} · ${how}`;
 }
 
+/** What GitJar uses a connection for, in one or two sentences. */
+export function connectionAccess(c: Connection): string {
+  const a = authOf(c);
+  const fallback = "When the server refuses it, GitJar falls back to this computer's own git login.";
+  switch (a.auth) {
+    case 'none':
+      return "Public repos only. In local clones, fetch, pull and push use this computer's git login or SSH keys.";
+    case 'app':
+      return `Used to browse and clone, and for fetch, pull and push in local clones of these repos. Pushing needs the GitJar app to have write access to the repo. ${fallback}`;
+    case 'cli':
+      return `Borrows the ${c.kind === 'github' ? 'gh' : 'glab'} login to browse and clone, and for fetch, pull and push in local clones. ${fallback}`;
+    default:
+      return `Used to browse and clone, and for fetch, pull and push in local clones. A read-only token can't push. ${fallback}`;
+  }
+}
+
 /**
  * Every token worth trying for a repo on `host`, best first: connections for
  * the repo's owner, then sign-ins, saved tokens and CLI logins; with nothing
