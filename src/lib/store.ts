@@ -2,16 +2,18 @@ import type { ProviderKind } from '../types';
 import { call, localAvailable } from '../providers/local';
 
 // Tokens and recents live in localStorage on this device only. They are sent
-// only to the API host they belong to (api.github.com or the GitLab host).
+// only to the API host they belong to (api.github.com, or the GitLab / Gitea host).
 
 const TOKEN_PREFIX = 'gj.token.';
+
+export type TokenKind = 'github' | 'gitlab' | 'gitea';
 const RECENTS = 'gj.recents';
 
-export function getToken(kind: 'github' | 'gitlab', host = ''): string {
+export function getToken(kind: TokenKind, host = ''): string {
   return localStorage.getItem(TOKEN_PREFIX + kind + (host ? ':' + host : '')) || '';
 }
 
-export function setToken(kind: 'github' | 'gitlab', token: string, host = '') {
+export function setToken(kind: TokenKind, token: string, host = '') {
   const key = TOKEN_PREFIX + kind + (host ? ':' + host : '');
   if (token) localStorage.setItem(key, token.trim());
   else localStorage.removeItem(key);
@@ -29,7 +31,7 @@ const cliCache = new Map<string, Promise<ResolvedToken>>();
  * Token from the signed-in gh / glab CLI, via the local server. Only exists in
  * the desktop app / local server; kept in memory, never stored.
  */
-export function getCliToken(kind: 'github' | 'gitlab', host = ''): Promise<ResolvedToken> {
+export function getCliToken(kind: TokenKind, host = ''): Promise<ResolvedToken> {
   const key = kind + ':' + host;
   let p = cliCache.get(key);
   if (!p) {
@@ -48,9 +50,11 @@ export function getCliToken(kind: 'github' | 'gitlab', host = ''): Promise<Resol
 }
 
 /** A token saved on the start screen wins; otherwise fall back to the CLI login. */
-export async function resolveToken(kind: 'github' | 'gitlab', host = ''): Promise<ResolvedToken> {
-  const saved = getToken(kind, kind === 'gitlab' ? host : '');
+export async function resolveToken(kind: TokenKind, host = ''): Promise<ResolvedToken> {
+  const saved = getToken(kind, kind === 'github' ? '' : host);
   if (saved) return { token: saved, source: 'saved' };
+  // Gitea's `tea` CLI has no way to print its token, so there is nothing to borrow.
+  if (kind === 'gitea') return { token: '', source: 'none' };
   return getCliToken(kind, host);
 }
 

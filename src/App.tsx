@@ -6,6 +6,7 @@ import { TabBar } from './components/TabBar';
 import { localProvider } from './providers/local';
 import { githubProvider } from './providers/github';
 import { gitlabProvider } from './providers/gitlab';
+import { giteaProvider } from './providers/gitea';
 import { addRecent } from './lib/store';
 import { lastActiveTab, loadTabs, saveTabs, tabFor, type TabInfo } from './lib/tabs';
 import { desktop } from './lib/desktop';
@@ -18,6 +19,7 @@ function providerFor(route: string): Provider | null {
     if (kind === 'local' && rest.length) return localProvider(decodeURIComponent(rest.join('/')));
     if (kind === 'github' && rest.length === 2) return githubProvider(rest[0], rest[1]);
     if (kind === 'gitlab' && rest.length >= 3) return gitlabProvider(rest[0], rest.slice(1).join('/'));
+    if (kind === 'gitea' && rest.length === 3) return giteaProvider(rest[0], rest[1], rest[2]);
   } catch {
     return null;
   }
@@ -139,7 +141,7 @@ export function App() {
   }, [tabs, active, close]);
 
   const onLoaded = useCallback((route: string, d: RepoData) => {
-    const sub = d.repo.kind === 'local' ? d.repo.fullName : d.repo.kind === 'github' ? 'GitHub' : new URL(d.repo.webUrl || 'https://gitlab.com').host;
+    const sub = d.repo.kind === 'local' ? d.repo.fullName : d.repo.kind === 'github' ? 'GitHub' : route.replace(/^#\/?/, '').split('/')[1];
     addRecent({ kind: d.repo.kind, route, label: d.repo.kind === 'local' ? d.repo.name : d.repo.fullName, sub });
   }, []);
 

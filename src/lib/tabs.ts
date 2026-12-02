@@ -23,6 +23,9 @@ export function tabFor(route: string): TabInfo | null {
   if (kind === 'gitlab' && rest.length >= 3) {
     return { route, kind, label: rest[rest.length - 1], title: `${rest.slice(1).join('/')} · ${rest[0]}` };
   }
+  if (kind === 'gitea' && rest.length === 3) {
+    return { route, kind, label: rest[2], title: `${rest[1]}/${rest[2]} · ${rest[0]}` };
+  }
   return null;
 }
 

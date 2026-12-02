@@ -6,7 +6,7 @@ import { DetailPanel, WipPanel } from './DetailPanel';
 import { DiffView } from './DiffView';
 import { Sidebar } from './Sidebar';
 import {
-  IconBranch, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconRefresh, IconSearch, IconUp,
+  IconBranch, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconRefresh, IconTea, IconSearch, IconUp,
 } from './icons';
 
 type Toast = { id: number; kind: 'ok' | 'err'; text: string };
@@ -201,7 +201,7 @@ export function RepoView({ provider, active, onLoaded }: {
   }
 
   const repo = data?.repo;
-  const KindIcon = provider.kind === 'local' ? IconFolder : provider.kind === 'github' ? IconHub : IconLab;
+  const KindIcon = { local: IconFolder, github: IconHub, gitlab: IconLab, gitea: IconTea }[provider.kind];
   const headLabel = repo?.head?.branch ?? (repo?.head?.sha ? `detached @ ${repo.head.sha.slice(0, 7)}` : '');
   const sel = selected && selected !== WIP_SHA ? commits[layout.index.get(selected) ?? -1] : undefined;
 

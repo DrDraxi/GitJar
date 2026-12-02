@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { TabInfo } from '../lib/tabs';
 import { desktop, isMac } from '../lib/desktop';
-import { IconClose, IconFolder, IconHub, IconLab } from './icons';
+import { IconClose, IconFolder, IconHub, IconLab, IconTea } from './icons';
 
-const KIND_ICON = { local: IconFolder, github: IconHub, gitlab: IconLab };
+const KIND_ICON = { local: IconFolder, github: IconHub, gitlab: IconLab, gitea: IconTea };
 
 /** Minimise / maximise / close, drawn by us because the window has no frame. */
 function WindowControls() {
