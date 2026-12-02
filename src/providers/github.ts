@@ -3,6 +3,7 @@ import { clip, markSubmodule } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
 import type { ResolvedToken } from '../lib/store';
 import { GITHUB_HOST, resolveTokens } from '../lib/connections';
+import { basicAuth } from '../lib/clone';
 
 const API = 'https://api.github.com';
 
@@ -257,6 +258,10 @@ export function githubProvider(owner: string, repo: string): Provider {
 
   return {
     kind: 'github',
+    async cloneSource() {
+      const t = preferred ?? (await tokens())[0]?.token ?? '';
+      return { url: `${web}.git`, name: repo, auth: t ? basicAuth('x-access-token', t) : '' };
+    },
     key: `${owner}/${repo}`,
 
     load: async () => ((await tokens()).length ? loadGraphQL() : loadRest()),

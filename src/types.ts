@@ -92,6 +92,16 @@ export interface RepoData {
   commits: Commit[];
 }
 
+/** What `git clone` needs for a remote repo. */
+export interface CloneSource {
+  /** https clone URL */
+  url: string;
+  /** Folder name for the clone */
+  name: string;
+  /** Authorization header value ('' for public repos) */
+  auth: string;
+}
+
 export interface Provider {
   kind: ProviderKind;
   /** Key used for routing / recents */
@@ -107,4 +117,6 @@ export interface Provider {
   submoduleRoute?(sub: string): string | undefined;
   commitUrl?(sha: string): string | undefined;
   branchUrl?(ref: Ref): string | undefined;
+  /** Remote repos: how to clone it, with the token that worked for loading it. */
+  cloneSource?(): Promise<CloneSource>;
 }

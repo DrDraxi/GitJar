@@ -2,6 +2,7 @@ import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '
 import { parseGitDiff } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
 import { resolveTokens } from '../lib/connections';
+import { basicAuth } from '../lib/clone';
 
 // Gitea and Forgejo (Codeberg) share the same /api/v1 REST API.
 export const DEFAULT_GITEA_HOST = 'codeberg.org';
@@ -101,6 +102,11 @@ export function giteaProvider(host: string, owner: string, repo: string): Provid
   return {
     kind: 'gitea',
     key: `${host}/${owner}/${repo}`,
+    async cloneSource() {
+      const t = preferred ?? (await resolveTokens('gitea', host, owner))[0]?.token ?? '';
+      // Gitea takes a token as the user name when the password is x-oauth-basic.
+      return { url: `${web}.git`, name: repo, auth: t ? basicAuth(t, 'x-oauth-basic') : '' };
+    },
 
     async load(): Promise<RepoData> {
       const meta = await get<any>('');

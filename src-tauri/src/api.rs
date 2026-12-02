@@ -31,6 +31,14 @@ pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
         "push" => Ok(json!({ "output": git::push(&repo()?)? })),
         "submodule-update" => Ok(json!({ "output": git::update_submodules(&repo()?)? })),
         "submodule-log" => to_json(git::submodule_log(&repo()?, s(args, "sub")?, opt(args, "from"), opt(args, "to"))?),
+        "clone" => {
+            let out = git::clone(s(args, "url")?, s(args, "parent")?, s(args, "name")?, opt(args, "auth"))?;
+            if let Some(parent) = args.get("parent").and_then(Value::as_str) {
+                // Where you clone to is where your repos live: list it on the start screen.
+                let _ = workspace::add_folder(parent);
+            }
+            to_json(out)
+        }
         "cli-token" => Ok(crate::cli_token::cli_token(opt(args, "kind"), opt(args, "host"))),
         "github-auth/status" => Ok(crate::github_auth::status(opt(args, "account"))),
         "github-auth/migrate" => Ok(crate::github_auth::migrate()),

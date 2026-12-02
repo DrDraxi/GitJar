@@ -576,3 +576,107 @@ pub fn submodule_log(root: &Path, sub: &str, from: &str, to: &str) -> Result<Sub
         (None, None) => SubmoduleLog { added: vec![], removed: vec![], missing: None },
     })
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cloned {
+    path: String,
+    /// The folder was already a clone of this repo; nothing was downloaded.
+    existed: bool,
+}
+
+/// `https://host[:port]/` of an https URL, or None for anything else.
+fn https_origin(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let end = rest.find('/')?;
+    let host = &rest[..end];
+    let ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
+    ok.then(|| &url[..8 + end + 1])
+}
+
+/// Same repository, ignoring `.git`, a trailing slash, case and credentials.
+fn same_remote(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        let s = s.trim().trim_end_matches('/').trim_end_matches(".git").to_lowercase();
+        match s.split_once("://") {
+            Some((scheme, rest)) => format!("{scheme}://{}", rest.split_once('@').map(|(_, r)| r).unwrap_or(rest)),
+            None => s,
+        }
+    };
+    norm(a) == norm(b)
+}
+
+/// `git clone <url>` into `<parent>/<name>`. `auth` is a ready Authorization
+/// header value for the repo's server; it's handed to git through the
+/// environment for this one command (not the command line, not .git/config),
+/// so later fetches use your usual git credentials.
+pub fn clone(url: &str, parent: &str, name: &str, auth: &str) -> Result<Cloned> {
+    let origin = https_origin(url).ok_or_else(|| ApiError::bad("Only https:// repositories can be cloned here"))?;
+    let bad_name = name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c));
+    if bad_name {
+        return Err(ApiError::bad(format!("Bad folder name: {name}")));
+    }
+    if auth.chars().any(|c| c.is_control()) {
+        return Err(ApiError::bad("Bad credentials"));
+    }
+    let parent = std::path::absolute(parent.trim()).map_err(|_| ApiError::bad(format!("Bad path: {parent}")))?;
+    if !parent.is_dir() {
+        return Err(ApiError::not_found(format!("Folder not found: {}", parent.display())));
+    }
+    let target = parent.join(name);
+    let shown = target.display().to_string();
+
+    if target.exists() {
+        let empty = std::fs::read_dir(&target).map(|mut d| d.next().is_none()).unwrap_or(false);
+        if !empty {
+            // Cloned before: just open it.
+            if target.join(".git").exists() {
+                let remote = run_ok(&target, &["remote", "get-url", "origin"]);
+                if same_remote(&remote, url) {
+                    return Ok(Cloned { path: shown, existed: true });
+                }
+            }
+            return Err(ApiError::bad(format!("{shown} already exists. Pick another folder.")));
+        }
+    }
+
+    let mut cmd = git(&parent, &["clone", "--", url, name]);
+    if !auth.is_empty() {
+        cmd.env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", format!("http.{origin}.extraHeader"))
+            .env("GIT_CONFIG_VALUE_0", format!("Authorization: {auth}"));
+    }
+    let out = cmd.output().map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        // Keep git's own words, minus progress lines.
+        let msg: Vec<&str> = err.lines().filter(|l| !l.starts_with("Cloning into")).collect();
+        let msg = msg.join("\n").trim().to_string();
+        return Err(ApiError::bad(if msg.is_empty() { "git clone failed".into() } else { msg }));
+    }
+    Ok(Cloned { path: shown, existed: false })
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::*;
+
+    #[test]
+    fn origin_of_https_urls() {
+        assert_eq!(https_origin("https://github.com/a/b.git"), Some("https://github.com/"));
+        assert_eq!(https_origin("https://git.example.com:3000/a/b.git"), Some("https://git.example.com:3000/"));
+        assert_eq!(https_origin("http://github.com/a/b.git"), None);
+        assert_eq!(https_origin("git@github.com:a/b.git"), None);
+        assert_eq!(https_origin("https://evil.com@x/a"), None);
+    }
+
+    #[test]
+    fn remotes_compare_loosely() {
+        assert!(same_remote("https://github.com/A/b.git\n", "https://github.com/a/b"));
+        assert!(same_remote("https://token@github.com/a/b.git", "https://github.com/a/b.git"));
+        assert!(!same_remote("https://github.com/a/c.git", "https://github.com/a/b.git"));
+    }
+}
