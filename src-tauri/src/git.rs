@@ -560,7 +560,7 @@ fn run_cmd(mut cmd: Command) -> Result<String> {
 /// token on push, an account that can't see the repo) the next is tried, and
 /// last of all the computer's own git login (credential manager, SSH keys).
 /// Nothing is written to the repo's config.
-pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth], quiet: bool) -> Result<RemoteOutput> {
     let remotes: Vec<(String, &[String])> = remotes
         .iter()
         .filter(|r| https_origin(r.url.trim()).is_some() && !r.url.chars().any(|c| c.is_control() || c.is_whitespace()))
@@ -576,6 +576,9 @@ pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth]) -> Result<
             remotes.iter().filter_map(|(u, a)| a.get(i).map(|h| (u.as_str(), h.as_str()))).collect();
         let mut cmd = git(root, args);
         auth_env(&mut cmd, &pairs);
+        if quiet {
+            no_prompts(root, &mut cmd);
+        }
         match run_cmd(cmd) {
             Ok(output) => return Ok(RemoteOutput { output, used: Some(i) }),
             Err(e) if is_auth_error(&e.message) => {
@@ -584,7 +587,11 @@ pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth]) -> Result<
             Err(e) => return Err(e),
         }
     }
-    match run(root, args) {
+    let mut cmd = git(root, args);
+    if quiet {
+        no_prompts(root, &mut cmd);
+    }
+    match run_cmd(cmd) {
         Ok(output) => Ok(RemoteOutput { output, used: None }),
         // Both failed on credentials: the connection's answer says more
         // ("Permission to a/b denied to you") than a missing git login.
@@ -618,7 +625,17 @@ pub struct RemoteAccess {
 /// Tries `args` with each offered sign-in for `url`, then with none. Unlike
 /// `run_remote` it always tries everything, so the answer says what each
 /// login can do.
-fn probe(root: &Path, args: &[&str], url: &str, auths: &[String]) -> AccessResult {
+/// A background check must never pop up a login window (Git Credential
+/// Manager) or wait on an SSH passphrase prompt: it just reports what fails.
+fn no_prompts(root: &Path, cmd: &mut Command) {
+    cmd.env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never");
+    // Leave a custom ssh setup (core.sshCommand, GIT_SSH_COMMAND) alone.
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() && run_ok(root, &["config", "core.sshCommand"]).trim().is_empty() {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10");
+    }
+}
+
+fn probe(root: &Path, args: &[&str], url: &str, auths: &[String], quiet: bool) -> AccessResult {
     let mut offered_error = None;
     for (i, auth) in auths.iter().take(4).enumerate() {
         if https_origin(url).is_none() || auth.chars().any(|c| c.is_control()) {
@@ -626,6 +643,9 @@ fn probe(root: &Path, args: &[&str], url: &str, auths: &[String]) -> AccessResul
         }
         let mut cmd = git(root, args);
         auth_env(&mut cmd, &[(url, auth)]);
+        if quiet {
+            no_prompts(root, &mut cmd);
+        }
         match run_cmd(cmd) {
             Ok(_) => return AccessResult { ok: true, used: Some(i), offered_error, own_error: None },
             Err(e) => {
@@ -633,7 +653,11 @@ fn probe(root: &Path, args: &[&str], url: &str, auths: &[String]) -> AccessResul
             }
         }
     }
-    match run(root, args) {
+    let mut cmd = git(root, args);
+    if quiet {
+        no_prompts(root, &mut cmd);
+    }
+    match run_cmd(cmd) {
         Ok(_) => AccessResult { ok: true, used: None, offered_error, own_error: None },
         Err(e) => AccessResult { ok: false, used: None, offered_error, own_error: Some(e.message) },
     }
@@ -642,7 +666,8 @@ fn probe(root: &Path, args: &[&str], url: &str, auths: &[String]) -> AccessResul
 /// Can GitJar read from and push to each remote? Read is `git ls-remote`;
 /// write is a dry-run push of HEAD to a branch name nobody uses, which makes
 /// the server check push rights without anything being sent.
-pub fn remote_access(root: &Path, offered: &[RemoteAuth]) -> Result<Vec<RemoteAccess>> {
+/// `quiet`: a background check, so no login windows or prompts.
+pub fn remote_access(root: &Path, offered: &[RemoteAuth], quiet: bool) -> Result<Vec<RemoteAccess>> {
     let names = run(root, &["remote"])?;
     let mut out = vec![];
     for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
@@ -652,13 +677,14 @@ pub fn remote_access(root: &Path, offered: &[RemoteAuth]) -> Result<Vec<RemoteAc
             .find(|r| r.url.trim().trim_end_matches('/') == url)
             .map(|r| r.auths.as_slice())
             .unwrap_or(&[]);
-        let read = probe(root, &["ls-remote", "--heads", name], &url, auths);
+        let read = probe(root, &["ls-remote", "--heads", name], &url, auths, quiet);
         let push_url = run_ok(root, &["remote", "get-url", "--push", name]).trim().trim_end_matches('/').to_string();
         let write = probe(
             root,
             &["push", "--dry-run", "--porcelain", name, "HEAD:refs/heads/gitjar-access-check"],
             if push_url.is_empty() { &url } else { &push_url },
             if push_url.is_empty() || push_url == url { auths } else { &[] },
+            quiet,
         );
         out.push(RemoteAccess { name: name.to_string(), url, read, write });
     }
@@ -676,13 +702,17 @@ pub fn remote_set_url(root: &Path, name: &str, url: &str) -> Result<String> {
 }
 
 pub fn fetch_all(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
-    run_remote(root, &["fetch", "--all", "--prune"], remotes)
+    run_remote(root, &["fetch", "--all", "--prune"], remotes, false)
+}
+/// A background fetch: never shows a login window or prompt.
+pub fn fetch_quiet(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    run_remote(root, &["fetch", "--all", "--prune", "--quiet"], remotes, true)
 }
 pub fn pull(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
-    run_remote(root, &["pull", "--ff-only"], remotes)
+    run_remote(root, &["pull", "--ff-only"], remotes, false)
 }
 pub fn push(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
-    run_remote(root, &["push"], remotes)
+    run_remote(root, &["push"], remotes, false)
 }
 
 /// `git submodule update --init --recursive`: check out the commits the

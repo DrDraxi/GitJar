@@ -1,3 +1,4 @@
+import { SettingsButton } from './Settings';
 import { useEffect, useState } from 'react';
 import type { TabInfo } from '../lib/tabs';
 import { desktop, isMac } from '../lib/desktop';
@@ -112,6 +113,7 @@ export function TabBar({ tabs, active, onSelect, onClose, onHome, onMove }: {
           +
         </button>
       </div>
+      <SettingsButton />
       {desktop && !isMac && <WindowControls />}
     </div>
   );

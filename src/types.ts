@@ -163,6 +163,17 @@ export interface LocalOps {
   createTag(name: string, at: string): Promise<void>;
   /** Open a repo file in its default app, or show it in the file manager. */
   openFile(path: string, reveal: boolean): Promise<void>;
+  /** The index as a tree id, to undo a stage / unstage exactly. */
+  indexSnapshot(): Promise<string>;
+  indexRestore(tree: string): Promise<void>;
+  /** Who last changed each line, at a commit or (no rev) as it is on disk. */
+  blame(file: string, rev?: string): Promise<import('./lib/blame').BlameLine[]>;
+  /** Commits that touched a file, newest first (follows renames). */
+  fileHistory(file: string): Promise<Commit[]>;
+  /** Every tracked file. */
+  listFiles(): Promise<string[]>;
+  /** A fetch that never shows a login prompt (background refresh). */
+  fetchQuiet(): Promise<void>;
 }
 
 export interface Provider {
@@ -175,7 +186,8 @@ export interface Provider {
   /** `via` names the sign-in git used, when GitJar offered one. */
   action?(name: 'fetch' | 'pull' | 'push' | 'submodule-update'): Promise<{ output: string; via?: string }>;
   /** Local repos: can each remote be pulled from and pushed to, and how to fix it if not. */
-  checkAccess?(): Promise<import('./lib/remoteAccess').AccessReport[]>;
+  /** quiet: a background check that must not pop up login windows. */
+  checkAccess?(opts?: { quiet?: boolean }): Promise<import('./lib/remoteAccess').AccessReport[]>;
   /** Commits a submodule pointer change brings in (local repos). */
   submoduleLog?(sub: string, from?: string, to?: string): Promise<SubmoduleLog>;
   /** Route that opens a submodule as its own tab. */

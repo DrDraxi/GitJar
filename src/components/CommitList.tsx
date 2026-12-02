@@ -3,9 +3,9 @@ import type { Commit, Ref } from '../types';
 import { laneColor, type GraphLayout, type GraphRow } from '../lib/graph';
 import { fullDate, timeAgo } from '../lib/format';
 import { Avatar } from './Avatar';
+import { commitRowHeight, usePrefs } from '../lib/prefs';
 import { IconCheck, IconCloud, IconLaptop, IconTag } from './icons';
 
-export const ROW_H = 34;
 const LANE_W = 16;
 const DOT_R = 5.5;
 const MAX_GRAPH_W = 280;
@@ -13,8 +13,8 @@ export const WIP_SHA = '__wip__';
 
 const x = (lane: number) => LANE_W / 2 + 6 + lane * LANE_W;
 
-const GraphCell = memo(function GraphCell({ row, width, isHead, isWip, isMerge, avatar }: {
-  row: GraphRow; width: number; isHead: boolean; isWip: boolean; isMerge: boolean; avatar?: string;
+const GraphCell = memo(function GraphCell({ row, width, isHead, isWip, isMerge, avatar, ROW_H }: {
+  row: GraphRow; width: number; isHead: boolean; isWip: boolean; isMerge: boolean; avatar?: string; ROW_H: number;
 }) {
   const mid = ROW_H / 2;
   const cx = x(row.col);
@@ -100,6 +100,7 @@ export function CommitList({
   /** Right-click on a row (local repos). */
   onRowMenu?: (e: React.MouseEvent, c: Commit) => void;
 }) {
+  const ROW_H = commitRowHeight(usePrefs());
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(600);
@@ -200,7 +201,7 @@ export function CommitList({
                     : undefined
                 }
               >
-                <GraphCell row={row} width={graphW} isHead={c.sha === headSha} isWip={isWip} isMerge={c.parents.length > 1} avatar={c.avatarUrl} />
+                <GraphCell row={row} width={graphW} isHead={c.sha === headSha} isWip={isWip} isMerge={c.parents.length > 1} avatar={c.avatarUrl} ROW_H={ROW_H} />
                 <div className="desc">
                   {pills.slice(0, 3).map((p) => (
                     <span key={p.key} className={'pill' + (p.head ? ' head' : '') + (p.tag ? ' tag' : '')} title={p.label}>

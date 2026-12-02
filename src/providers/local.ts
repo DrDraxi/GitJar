@@ -4,6 +4,7 @@ import { parseGitDiff } from '../lib/diff';
 import { desktop } from '../lib/desktop';
 import { explainRemoteError, remoteCredentials, usedLabel } from '../lib/remoteAuth';
 import { checkAccess } from '../lib/remoteAccess';
+import { parseBlame, parseHistory } from '../lib/blame';
 
 /**
  * Ask the machine for something: straight to the Rust backend in the desktop
@@ -127,8 +128,8 @@ export function localProvider(path: string): Provider {
       }
     },
 
-    checkAccess() {
-      return checkAccess(path, remotes);
+    checkAccess(opts) {
+      return checkAccess(path, remotes, opts);
     },
 
     submoduleLog(sub, from, to) {
@@ -139,7 +140,7 @@ export function localProvider(path: string): Provider {
       return routeFor.local(joinPath(root, sub));
     },
 
-    local: localOps(path),
+    local: localOps(path, () => remotes),
 
     commitUrl(sha) {
       if (!web) return;
@@ -194,7 +195,7 @@ export function splitWorkingCopy(w: {
   return out;
 }
 
-function localOps(path: string): LocalOps {
+function localOps(path: string, remotes: () => { name: string; url: string }[]): LocalOps {
   const run = async (route: string, args: Record<string, unknown> = {}) => (await call<{ output: string }>(route, { path, ...args })).output;
   return {
     async workingCopy() {
@@ -205,6 +206,15 @@ function localOps(path: string): LocalOps {
     discard: async (paths, worktreeOnly) => void (await run('discard', { paths, worktreeOnly })),
     applyPatch: async (patch, o) => void (await run('apply-patch', { patch, ...o })),
     commit: (message, amend) => run('commit-changes', { message, amend }),
+    indexSnapshot: () => run('index-snapshot'),
+    indexRestore: async (tree) => void (await run('index-restore', { tree })),
+    blame: async (file, rev) => parseBlame(await run('blame', { file, rev: rev ?? '' })),
+    fileHistory: async (file) => parseHistory(await run('file-history', { file })),
+    listFiles: async () => (await run('ls-files')).split('\0').filter(Boolean),
+    async fetchQuiet() {
+      const creds = await remoteCredentials(remotes());
+      await call('fetch', { path, quiet: true, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
+    },
     lastMessage: async () => (await call<{ message: string }>('last-message', { path })).message,
     resolve: async (paths, how) => void (await run('resolve', { paths, how })),
     ignore: (file) => run('ignore', { file }),
