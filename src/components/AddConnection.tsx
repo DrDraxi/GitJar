@@ -206,7 +206,7 @@ export function AddForm({ kind, onAdded }: { kind: ConnKind; onAdded: Added }) {
             <CliAdder kind="github" host={GITHUB_HOST} onAdded={onAdded} />
             {showToken ? (
               <TokenAdder kind="github" host={GITHUB_HOST} onAdded={onAdded} placeholder="github_pat_… or ghp_…"
-                help={<>A fine-grained token with read-only <b>Contents</b> and <b>Metadata</b> access. Make one per account or organization you want to see.</>} />
+                help={<>A fine-grained token with <b>Metadata</b> and <b>Contents</b> access. Read-only is enough to browse, clone, fetch and pull; pick <b>Read and write</b> for Contents to also push from GitJar. Make one per account or organization.</>} />
             ) : (
               <button className="link-btn" onClick={() => setShowToken(true)}>Use a personal access token instead</button>
             )}
@@ -229,8 +229,8 @@ export function AddForm({ kind, onAdded }: { kind: ConnKind; onAdded: Added }) {
       {isLab && <CliAdder kind="gitlab" host={h} onAdded={onAdded} />}
       <TokenAdder kind={kind} host={h} onAdded={onAdded} placeholder={isLab ? 'glpat-…' : 'Access token'}
         help={isLab
-          ? <>A personal access token with the <b>read_api</b> scope (User settings → Access tokens on {h}).</>
-          : <>An access token with <b>read:repository</b> and <b>read:user</b> permission (Settings → Applications on {h}).</>} />
+          ? <>A personal access token with <b>read_api</b> and <b>read_repository</b> to browse, clone and pull. Add <b>write_repository</b> to also push from GitJar (User settings → Access tokens on {h}).</>
+          : <>An access token with <b>user: Read</b> and <b>repository: Read</b> to browse, clone and pull. Pick <b>repository: Read and write</b> to also push from GitJar (Settings → Applications on {h}).</>} />
       <button className="link-btn" onClick={() => {
         const { conn, existed } = addConnection({ kind, host: h, auth: 'none' });
         onAdded(conn, existed ? `${h} is already on the list.` : undefined);

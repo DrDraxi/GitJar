@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  GITHUB_HOST, addConnection, addSignedIn, authOf, connectionDetail, connectionName, connectionToken, removeConnection,
+  GITHUB_HOST, addConnection, addSignedIn, authOf, connectionAccess, connectionDetail, connectionName, connectionToken, removeConnection,
   setConnectionToken, updateConnection, type Connection,
 } from '../lib/connections';
 import { githubAuth, onAuthChange } from '../lib/githubAuth';
@@ -146,7 +146,7 @@ export function ConnectionPanel({ conn }: { conn: Connection }) {
           ) : (
             <h3>{name}</h3>
           )}
-          <span className="muted small">{connectionDetail(conn)}{acct.login && conn.label ? ` · ${acct.login}` : ''}</span>
+          <span className="muted small" title={connectionAccess(conn)}>{connectionDetail(conn)}{acct.login && conn.label ? ` · ${acct.login}` : ''}</span>
         </div>
         <div className="conn-actions">
           {canList && (
@@ -272,6 +272,7 @@ export function ConnectionPanel({ conn }: { conn: Connection }) {
           {!f && !showAll && matches.length > SHOWN && (
             <button className="link-btn" onClick={() => setShowAll(true)}>Show all {matches.length}</button>
           )}
+          <p className="muted small">{connectionAccess(conn)}</p>
           {conn.kind === 'github' && acct.auth === 'app' && !conn.owner && installUrl && (
             <p className="muted small">
               Organization missing? <a href={installUrl} target="_blank" rel="noopener">Install GitJar on it</a> and its repos join this list.

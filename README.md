@@ -88,7 +88,7 @@ When you open a repo, GitJar tries the connections for that host (the ones for t
 
 In the desktop app (or `--serve`), **Sign in with GitHub** on the start screen shows a code that you approve on github.com, like `gh auth login`. On the web version it's the usual GitHub sign-in page. That unlocks private repos and all branches, and lifts the 60-requests-an-hour limit.
 
-- It uses the GitJar GitHub App, which can only **read** repository contents. It sees private repos only on accounts and organizations where the app is installed (the start screen links to the install page). So adding an organization means installing GitJar on it; its repos then show up in your account's list.
+- It uses the GitJar GitHub App. It can push only if the app has *Contents: Read and write* (and you can write to the repo); with read-only Contents, pushes fall back to your computer's git login. It sees private repos only on accounts and organizations where the app is installed (the start screen links to the install page). So adding an organization means installing GitJar on it; its repos then show up in your account's list.
 - You can sign in several accounts. GitHub signs in whichever account the browser is using, so switch accounts on github.com before adding another one (the web version shows GitHub's account picker).
 - The desktop app keeps the sign-in in the system credential store (Windows Credential Manager, macOS Keychain); the web version keeps it in that browser's localStorage. The access token lasts 8 hours and is renewed automatically; the renewal lasts 6 months.
 - Removing the connection signs it out on this computer. To revoke it on GitHub as well, use [Authorized GitHub Apps](https://github.com/settings/apps/authorizations).
@@ -98,9 +98,16 @@ In the desktop app (or `--serve`), **Sign in with GitHub** on the start screen s
 
 Tokens are optional, and a GitHub sign-in replaces them. Each token is its own connection (checked against the server when you add it). For a repo, GitJar tries sign-ins, then typed-in tokens, then your signed-in **`gh`** CLI. The `gh` (and **`glab`**) token is borrowed each time and kept in memory only, so `gh auth logout` or switching accounts takes effect right away. Typed-in tokens are stored in the browser's localStorage on that device. Every token is sent only to the API it belongs to.
 
-- **GitHub:** a fine-grained token with read-only *Contents* and *Metadata*. Without any token, GitHub allows 60 requests an hour, so only the default branch plus 8 others are loaded. With one, the 50 most recently updated branches are loaded.
-- **GitLab:** a personal access token with `read_api`.
-- **Gitea / Forgejo:** an access token with `read:repository` and `read:user` (Settings → Applications). There is no CLI login to borrow here.
+- **GitHub:** a fine-grained token with *Metadata* and *Contents*. Read-only is enough to browse, clone, fetch and pull; *Read and write* Contents also lets GitJar push. Without any token, GitHub allows 60 requests an hour, so only the default branch plus 8 others are loaded. With one, the 50 most recently updated branches are loaded.
+- **GitLab:** a personal access token with `read_api` and `read_repository`; add `write_repository` to push.
+- **Gitea / Forgejo:** an access token with *user: Read* and *repository: Read* (Settings → Applications); *repository: Read and write* to push. There is no CLI login to borrow here.
+
+## Clone, fetch, pull and push
+
+- **Clone** (desktop app) goes over HTTPS with the connection you browsed the repo with, or over SSH with your SSH keys (the arrow next to Clone; the choice is remembered). The token is handed to that one `git` command through the environment; it's never written into the repo's `.git/config` or the remote URL.
+- **Fetch, pull and push** in a local repo look up the connections for each `https://` remote's server (for GitHub, the ones for the repo's owner first) and sign the command the same way. If the server refuses them (a read-only token on push, an account that can't see the repo), GitJar runs the command again with your computer's own git login (Git Credential Manager and the like). The message afterwards says which one was used.
+- Remotes with an SSH address (`git@host:owner/repo.git`, `ssh://…`) always use your SSH keys; GitJar never sends them a token.
+- **Check access** (the key button next to Push, and it opens by itself when a fetch, pull or push is refused) asks each remote whether it can be read (`git ls-remote`) and pushed to (a dry-run push, nothing is sent), with each of GitJar's sign-ins and then the computer's own login. For what doesn't work it suggests fixes for that server: the GitJar GitHub app's permissions or installation, a token's scopes on GitHub, GitLab or Gitea / Forgejo, `gh auth refresh`, SSH keys and host keys, or switching the remote between HTTPS and SSH (one click).
 
 ## How it fits together
 

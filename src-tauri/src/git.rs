@@ -1,7 +1,7 @@
 //! Thin wrapper around the git CLI. Arguments are always passed as a list
 //! (never through a shell), so user input can't be used for injection.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -86,20 +86,7 @@ pub fn run_input(cwd: &Path, args: &[&str], input: &str) -> Result<String> {
 /// Run git; on failure return its error message. On success returns stdout,
 /// or stderr when stdout is empty (push/fetch report progress there).
 pub fn run(cwd: &Path, args: &[&str]) -> Result<String> {
-    let out = git(cwd, args)
-        .output()
-        .map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        // merge/cherry-pick report conflicts on stdout
-        let err = if err.is_empty() { stdout.trim().to_string() } else { err };
-        return Err(ApiError::bad(if err.is_empty() { "git failed".into() } else { err }));
-    }
-    if stdout.trim().is_empty() {
-        return Ok(String::from_utf8_lossy(&out.stderr).into_owned());
-    }
-    Ok(stdout)
+    run_cmd(git(cwd, args))
 }
 
 /// Like `run`, but failures just give an empty string (e.g. no HEAD yet).
@@ -503,14 +490,199 @@ pub fn checkout(root: &Path, name: &str, kind: &str) -> Result<String> {
     run(root, &["switch", name])
 }
 
-pub fn fetch_all(root: &Path) -> Result<String> {
-    run(root, &["fetch", "--all", "--prune"])
+/// Sign-ins GitJar can offer for one https remote: ready `Authorization`
+/// header values from the matching connections, best first.
+#[derive(Deserialize, Default)]
+pub struct RemoteAuth {
+    pub url: String,
+    #[serde(default)]
+    pub auths: Vec<String>,
 }
-pub fn pull(root: &Path) -> Result<String> {
-    run(root, &["pull", "--ff-only"])
+
+/// What a network command printed, and which offered sign-in it used
+/// (`None`: the computer's own git login or SSH keys).
+#[derive(Serialize)]
+pub struct RemoteOutput {
+    pub output: String,
+    pub used: Option<usize>,
 }
-pub fn push(root: &Path) -> Result<String> {
-    run(root, &["push"])
+
+/// The server turned the credentials down (or hid the repo from them).
+fn is_auth_error(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    [
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "repository not found",
+        "permission to ",
+        "write access to repository not granted",
+        "access denied",
+        "not authorized",
+        "unauthorized",
+        "forbidden",
+        "the requested url returned error: 401",
+        "the requested url returned error: 403",
+        "the requested url returned error: 404",
+    ]
+    .iter()
+    .any(|p| m.contains(p))
+}
+
+/// Settings that send `auth` to `url` (and only there) for one git command.
+/// Git matches `http.<url>.*` against the start of the request URL, so the
+/// header never goes to another repo or server.
+fn auth_env(cmd: &mut Command, pairs: &[(&str, &str)]) {
+    cmd.env("GIT_CONFIG_COUNT", pairs.len().to_string());
+    for (i, (url, auth)) in pairs.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), format!("http.{url}.extraHeader"))
+            .env(format!("GIT_CONFIG_VALUE_{i}"), format!("Authorization: {auth}"));
+    }
+}
+
+fn run_cmd(mut cmd: Command) -> Result<String> {
+    let out = cmd.output().map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = if err.is_empty() { stdout.trim().to_string() } else { err };
+        return Err(ApiError::bad(if err.is_empty() { "git failed".into() } else { err }));
+    }
+    if stdout.trim().is_empty() {
+        return Ok(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    Ok(stdout)
+}
+
+/// Run a command that talks to remotes (fetch, pull, push). It goes out with
+/// the connections' sign-ins first; when the server refuses one (a read-only
+/// token on push, an account that can't see the repo) the next is tried, and
+/// last of all the computer's own git login (credential manager, SSH keys).
+/// Nothing is written to the repo's config.
+pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    let remotes: Vec<(String, &[String])> = remotes
+        .iter()
+        .filter(|r| https_origin(r.url.trim()).is_some() && !r.url.chars().any(|c| c.is_control() || c.is_whitespace()))
+        .map(|r| (r.url.trim().trim_end_matches('/').to_string(), r.auths.as_slice()))
+        .collect();
+    if remotes.iter().any(|(_, a)| a.iter().any(|h| h.chars().any(|c| c.is_control()))) {
+        return Err(ApiError::bad("Bad credentials"));
+    }
+    let tries = remotes.iter().map(|(_, a)| a.len()).max().unwrap_or(0).min(4);
+    let mut first_err: Option<ApiError> = None;
+    for i in 0..tries {
+        let pairs: Vec<(&str, &str)> =
+            remotes.iter().filter_map(|(u, a)| a.get(i).map(|h| (u.as_str(), h.as_str()))).collect();
+        let mut cmd = git(root, args);
+        auth_env(&mut cmd, &pairs);
+        match run_cmd(cmd) {
+            Ok(output) => return Ok(RemoteOutput { output, used: Some(i) }),
+            Err(e) if is_auth_error(&e.message) => {
+                first_err.get_or_insert(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    match run(root, args) {
+        Ok(output) => Ok(RemoteOutput { output, used: None }),
+        // Both failed on credentials: the connection's answer says more
+        // ("Permission to a/b denied to you") than a missing git login.
+        Err(e) if is_auth_error(&e.message) => Err(first_err.unwrap_or(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether one kind of access (read or write) works, and with what.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessResult {
+    ok: bool,
+    /// Index of the offered sign-in that worked; None: the computer's own login.
+    used: Option<usize>,
+    /// What the server said to the offered sign-ins (first failure).
+    offered_error: Option<String>,
+    /// What it said to the computer's own login.
+    own_error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAccess {
+    name: String,
+    url: String,
+    read: AccessResult,
+    write: AccessResult,
+}
+
+/// Tries `args` with each offered sign-in for `url`, then with none. Unlike
+/// `run_remote` it always tries everything, so the answer says what each
+/// login can do.
+fn probe(root: &Path, args: &[&str], url: &str, auths: &[String]) -> AccessResult {
+    let mut offered_error = None;
+    for (i, auth) in auths.iter().take(4).enumerate() {
+        if https_origin(url).is_none() || auth.chars().any(|c| c.is_control()) {
+            break;
+        }
+        let mut cmd = git(root, args);
+        auth_env(&mut cmd, &[(url, auth)]);
+        match run_cmd(cmd) {
+            Ok(_) => return AccessResult { ok: true, used: Some(i), offered_error, own_error: None },
+            Err(e) => {
+                offered_error.get_or_insert(e.message);
+            }
+        }
+    }
+    match run(root, args) {
+        Ok(_) => AccessResult { ok: true, used: None, offered_error, own_error: None },
+        Err(e) => AccessResult { ok: false, used: None, offered_error, own_error: Some(e.message) },
+    }
+}
+
+/// Can GitJar read from and push to each remote? Read is `git ls-remote`;
+/// write is a dry-run push of HEAD to a branch name nobody uses, which makes
+/// the server check push rights without anything being sent.
+pub fn remote_access(root: &Path, offered: &[RemoteAuth]) -> Result<Vec<RemoteAccess>> {
+    let names = run(root, &["remote"])?;
+    let mut out = vec![];
+    for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        let url = run_ok(root, &["remote", "get-url", name]).trim().trim_end_matches('/').to_string();
+        let auths: &[String] = offered
+            .iter()
+            .find(|r| r.url.trim().trim_end_matches('/') == url)
+            .map(|r| r.auths.as_slice())
+            .unwrap_or(&[]);
+        let read = probe(root, &["ls-remote", "--heads", name], &url, auths);
+        let push_url = run_ok(root, &["remote", "get-url", "--push", name]).trim().trim_end_matches('/').to_string();
+        let write = probe(
+            root,
+            &["push", "--dry-run", "--porcelain", name, "HEAD:refs/heads/gitjar-access-check"],
+            if push_url.is_empty() { &url } else { &push_url },
+            if push_url.is_empty() || push_url == url { auths } else { &[] },
+        );
+        out.push(RemoteAccess { name: name.to_string(), url, read, write });
+    }
+    Ok(out)
+}
+
+/// Point a remote at another address (switching between HTTPS and SSH).
+pub fn remote_set_url(root: &Path, name: &str, url: &str) -> Result<String> {
+    let url = url.trim();
+    if !(is_ssh_url(url) || https_origin(url).is_some()) {
+        return Err(ApiError::bad("Only https:// and SSH addresses can be set here"));
+    }
+    let name = assert_ref_name(name)?;
+    run(root, &["remote", "set-url", "--", name, url])
+}
+
+pub fn fetch_all(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    run_remote(root, &["fetch", "--all", "--prune"], remotes)
+}
+pub fn pull(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    run_remote(root, &["pull", "--ff-only"], remotes)
+}
+pub fn push(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    run_remote(root, &["push"], remotes)
 }
 
 /// `git submodule update --init --recursive`: check out the commits the
@@ -603,12 +775,36 @@ fn same_remote(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
-/// `git clone <url>` into `<parent>/<name>`. `auth` is a ready Authorization
-/// header value for the repo's server; it's handed to git through the
-/// environment for this one command (not the command line, not .git/config),
-/// so later fetches use your usual git credentials.
+/// `git@host:path` or `ssh://…`: cloned with the computer's SSH keys.
+fn is_ssh_url(url: &str) -> bool {
+    if let Some(rest) = url.strip_prefix("ssh://") {
+        return !rest.is_empty();
+    }
+    // scp-style user@host:path (not a Windows path like C:\repo, not an option)
+    match url.split_once(':') {
+        Some((who, path)) => {
+            !who.starts_with('-')
+                && who.contains('@')
+                && !path.is_empty()
+                && !path.starts_with("//")
+                && who.chars().all(|c| c.is_ascii_alphanumeric() || "@.-_".contains(c))
+        }
+        None => false,
+    }
+}
+
+/// `git clone <url>` into `<parent>/<name>`. For https, `auth` is a ready
+/// Authorization header value for the repo's server; it's handed to git
+/// through the environment for this one command (not the command line, not
+/// .git/config). Later fetches, pulls and pushes get it the same way from
+/// the matching connection (see `run_remote`). SSH URLs use your SSH keys.
 pub fn clone(url: &str, parent: &str, name: &str, auth: &str) -> Result<Cloned> {
-    let origin = https_origin(url).ok_or_else(|| ApiError::bad("Only https:// repositories can be cloned here"))?;
+    let url = url.trim();
+    let origin = if is_ssh_url(url) {
+        None
+    } else {
+        Some(https_origin(url).ok_or_else(|| ApiError::bad("Only https:// and SSH repositories can be cloned here"))?)
+    };
     let bad_name = name.is_empty()
         || name == "."
         || name == ".."
@@ -641,10 +837,8 @@ pub fn clone(url: &str, parent: &str, name: &str, auth: &str) -> Result<Cloned> 
     }
 
     let mut cmd = git(&parent, &["clone", "--", url, name]);
-    if !auth.is_empty() {
-        cmd.env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", format!("http.{origin}.extraHeader"))
-            .env("GIT_CONFIG_VALUE_0", format!("Authorization: {auth}"));
+    if let (Some(origin), false) = (origin, auth.is_empty()) {
+        auth_env(&mut cmd, &[(origin, auth)]);
     }
     let out = cmd.output().map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
     if !out.status.success() {
@@ -668,6 +862,24 @@ mod clone_tests {
         assert_eq!(https_origin("http://github.com/a/b.git"), None);
         assert_eq!(https_origin("git@github.com:a/b.git"), None);
         assert_eq!(https_origin("https://evil.com@x/a"), None);
+    }
+
+    #[test]
+    fn ssh_urls() {
+        assert!(is_ssh_url("git@github.com:a/b.git"));
+        assert!(is_ssh_url("ssh://git@git.example.com:2222/a/b.git"));
+        assert!(!is_ssh_url("C:\\repo"));
+        assert!(!is_ssh_url("https://github.com/a/b.git"));
+        assert!(!is_ssh_url("-oProxyCommand=x@y:z"));
+        assert!(!is_ssh_url("file:///tmp/x"));
+    }
+
+    #[test]
+    fn auth_errors() {
+        assert!(is_auth_error("remote: Permission to a/b.git denied to someone.\nfatal: unable to access"));
+        assert!(is_auth_error("remote: Write access to repository not granted."));
+        assert!(is_auth_error("fatal: could not read Username for 'https://github.com': terminal prompts disabled"));
+        assert!(!is_auth_error("! [rejected] main -> main (non-fast-forward)"));
     }
 
     #[test]
