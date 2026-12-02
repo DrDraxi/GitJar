@@ -614,3 +614,20 @@ label.check input { width: 15px; height: 15px; margin: 0; accent-color: var(--ac
 .btn-split > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .btn-split > .btn.caret { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; padding-left: 5px; padding-right: 5px; }
 .btn-split > .btn.caret svg { transform: rotate(90deg); }
+
+/* pull / push access check */
+.modal.access { width: min(620px, 100%); gap: 14px; }
+.access-remote { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.access-remote p { margin: 0; }
+.access-title { display: flex; align-items: baseline; gap: 10px; }
+.access-rows { display: flex; flex-direction: column; gap: 4px; }
+.access-row { display: grid; grid-template-columns: 18px 44px 1fr; align-items: center; gap: 6px; }
+.access-row.ok .access-mark { color: var(--add); }
+.access-row.bad .access-mark { color: var(--del); }
+.access-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.access-fixes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--text-2); line-height: 1.45; }
+.access-fixes li > * + * { margin-top: 5px; }
+.access-fixes li > span { display: block; }
+.access-fixes .row-gap:empty { display: none; }
+.access-cmd { display: flex !important; align-items: center; gap: 6px; }
+.access-cmd code { font-family: var(--mono); font-size: 12px; background: var(--hover); padding: 3px 7px; border-radius: 6px; }

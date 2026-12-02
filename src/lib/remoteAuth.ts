@@ -16,6 +16,9 @@ export interface RemoteAuth {
 /** Plus a name for each sign-in, to say afterwards which one was used. */
 export interface RemoteCreds extends RemoteAuth {
   labels: string[];
+  /** Where each sign-in came from (app, saved token, gh / glab login). */
+  sources: ResolvedToken['source'][];
+  kind: ConnKind;
 }
 
 const basic = (user: string, pass: string) => 'Basic ' + btoa(`${user}:${pass}`);
@@ -44,7 +47,7 @@ export function parseHttpsRemote(url: string): { host: string; path: string } | 
 export const isSshRemote = (url: string) => /^ssh:\/\//i.test(url) || /^[\w.-]+@[\w.-]+:(?!\/\/)/.test(url);
 
 /** What kind of server a host is, judging by the connections (github.com is always GitHub). */
-function kindOf(host: string): ConnKind | null {
+export function kindOf(host: string): ConnKind | null {
   if (host === GITHUB_HOST) return 'github';
   return getConnections().find((c) => c.host.toLowerCase() === host)?.kind ?? null;
 }
@@ -58,7 +61,7 @@ export async function remoteCredentials(remotes: { name: string; url: string }[]
     if (!p || !kind) continue;
     const tokens = (await resolveTokens(kind, p.host, p.path.split('/')[0]).catch(() => [])).slice(0, 3);
     if (!tokens.length) continue;
-    out.push({ url: r.url.trim(), auths: tokens.map((t) => gitAuthHeader(kind, t.token)), labels: tokens.map(tokenLabel) });
+    out.push({ url: r.url.trim(), kind, auths: tokens.map((t) => gitAuthHeader(kind, t.token)), labels: tokens.map(tokenLabel), sources: tokens.map((t) => t.source) });
   }
   return out;
 }

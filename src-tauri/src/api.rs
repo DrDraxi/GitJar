@@ -75,6 +75,8 @@ pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
         "fetch" => to_json(git::fetch_all(&repo()?, &remote_auths(args))?),
         "pull" => to_json(git::pull(&repo()?, &remote_auths(args))?),
         "push" => to_json(git::push(&repo()?, &remote_auths(args))?),
+        "remote-access" => to_json(git::remote_access(&repo()?, &remote_auths(args))?),
+        "remote/set-url" => out(git::remote_set_url(&repo()?, s(args, "name")?, s(args, "url")?)),
         "submodule-update" => Ok(json!({ "output": git::update_submodules(&repo()?)? })),
         "submodule-log" => to_json(git::submodule_log(&repo()?, s(args, "sub")?, opt(args, "from"), opt(args, "to"))?),
         "clone" => {

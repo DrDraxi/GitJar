@@ -107,6 +107,7 @@ Tokens are optional, and a GitHub sign-in replaces them. Each token is its own c
 - **Clone** (desktop app) goes over HTTPS with the connection you browsed the repo with, or over SSH with your SSH keys (the arrow next to Clone; the choice is remembered). The token is handed to that one `git` command through the environment; it's never written into the repo's `.git/config` or the remote URL.
 - **Fetch, pull and push** in a local repo look up the connections for each `https://` remote's server (for GitHub, the ones for the repo's owner first) and sign the command the same way. If the server refuses them (a read-only token on push, an account that can't see the repo), GitJar runs the command again with your computer's own git login (Git Credential Manager and the like). The message afterwards says which one was used.
 - Remotes with an SSH address (`git@host:owner/repo.git`, `ssh://…`) always use your SSH keys; GitJar never sends them a token.
+- **Check access** (the key button next to Push, and it opens by itself when a fetch, pull or push is refused) asks each remote whether it can be read (`git ls-remote`) and pushed to (a dry-run push, nothing is sent), with each of GitJar's sign-ins and then the computer's own login. For what doesn't work it suggests fixes for that server: the GitJar GitHub app's permissions or installation, a token's scopes on GitHub, GitLab or Gitea / Forgejo, `gh auth refresh`, SSH keys and host keys, or switching the remote between HTTPS and SSH (one click).
 
 ## How it fits together
 

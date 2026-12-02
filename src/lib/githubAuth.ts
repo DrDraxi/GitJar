@@ -40,6 +40,8 @@ export type PollResult =
 
 const OFF: GithubAuthStatus = { configured: false, signedIn: false };
 const clientId = (import.meta.env.VITE_GITHUB_CLIENT_ID as string | undefined) || appConfig.clientId;
+/** The GitJar GitHub App's slug (for install and settings links). */
+export const githubAppSlug: string | undefined = appConfig.appSlug || undefined;
 const installUrl = appConfig.appSlug ? `https://github.com/apps/${appConfig.appSlug}/installations/new` : null;
 
 const listeners = new Set<() => void>();

@@ -174,6 +174,8 @@ export interface Provider {
   checkout?(ref: Ref): Promise<void>;
   /** `via` names the sign-in git used, when GitJar offered one. */
   action?(name: 'fetch' | 'pull' | 'push' | 'submodule-update'): Promise<{ output: string; via?: string }>;
+  /** Local repos: can each remote be pulled from and pushed to, and how to fix it if not. */
+  checkAccess?(): Promise<import('./lib/remoteAccess').AccessReport[]>;
   /** Commits a submodule pointer change brings in (local repos). */
   submoduleLog?(sub: string, from?: string, to?: string): Promise<SubmoduleLog>;
   /** Route that opens a submodule as its own tab. */

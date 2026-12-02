@@ -593,6 +593,88 @@ pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth]) -> Result<
     }
 }
 
+/// Whether one kind of access (read or write) works, and with what.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessResult {
+    ok: bool,
+    /// Index of the offered sign-in that worked; None: the computer's own login.
+    used: Option<usize>,
+    /// What the server said to the offered sign-ins (first failure).
+    offered_error: Option<String>,
+    /// What it said to the computer's own login.
+    own_error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAccess {
+    name: String,
+    url: String,
+    read: AccessResult,
+    write: AccessResult,
+}
+
+/// Tries `args` with each offered sign-in for `url`, then with none. Unlike
+/// `run_remote` it always tries everything, so the answer says what each
+/// login can do.
+fn probe(root: &Path, args: &[&str], url: &str, auths: &[String]) -> AccessResult {
+    let mut offered_error = None;
+    for (i, auth) in auths.iter().take(4).enumerate() {
+        if https_origin(url).is_none() || auth.chars().any(|c| c.is_control()) {
+            break;
+        }
+        let mut cmd = git(root, args);
+        auth_env(&mut cmd, &[(url, auth)]);
+        match run_cmd(cmd) {
+            Ok(_) => return AccessResult { ok: true, used: Some(i), offered_error, own_error: None },
+            Err(e) => {
+                offered_error.get_or_insert(e.message);
+            }
+        }
+    }
+    match run(root, args) {
+        Ok(_) => AccessResult { ok: true, used: None, offered_error, own_error: None },
+        Err(e) => AccessResult { ok: false, used: None, offered_error, own_error: Some(e.message) },
+    }
+}
+
+/// Can GitJar read from and push to each remote? Read is `git ls-remote`;
+/// write is a dry-run push of HEAD to a branch name nobody uses, which makes
+/// the server check push rights without anything being sent.
+pub fn remote_access(root: &Path, offered: &[RemoteAuth]) -> Result<Vec<RemoteAccess>> {
+    let names = run(root, &["remote"])?;
+    let mut out = vec![];
+    for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        let url = run_ok(root, &["remote", "get-url", name]).trim().trim_end_matches('/').to_string();
+        let auths: &[String] = offered
+            .iter()
+            .find(|r| r.url.trim().trim_end_matches('/') == url)
+            .map(|r| r.auths.as_slice())
+            .unwrap_or(&[]);
+        let read = probe(root, &["ls-remote", "--heads", name], &url, auths);
+        let push_url = run_ok(root, &["remote", "get-url", "--push", name]).trim().trim_end_matches('/').to_string();
+        let write = probe(
+            root,
+            &["push", "--dry-run", "--porcelain", name, "HEAD:refs/heads/gitjar-access-check"],
+            if push_url.is_empty() { &url } else { &push_url },
+            if push_url.is_empty() || push_url == url { auths } else { &[] },
+        );
+        out.push(RemoteAccess { name: name.to_string(), url, read, write });
+    }
+    Ok(out)
+}
+
+/// Point a remote at another address (switching between HTTPS and SSH).
+pub fn remote_set_url(root: &Path, name: &str, url: &str) -> Result<String> {
+    let url = url.trim();
+    if !(is_ssh_url(url) || https_origin(url).is_some()) {
+        return Err(ApiError::bad("Only https:// and SSH addresses can be set here"));
+    }
+    let name = assert_ref_name(name)?;
+    run(root, &["remote", "set-url", "--", name, url])
+}
+
 pub fn fetch_all(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
     run_remote(root, &["fetch", "--all", "--prune"], remotes)
 }

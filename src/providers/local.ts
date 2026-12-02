@@ -3,6 +3,7 @@ import { routeFor } from '../components/routes';
 import { parseGitDiff } from '../lib/diff';
 import { desktop } from '../lib/desktop';
 import { explainRemoteError, remoteCredentials, usedLabel } from '../lib/remoteAuth';
+import { checkAccess } from '../lib/remoteAccess';
 
 /**
  * Ask the machine for something: straight to the Rust backend in the desktop
@@ -124,6 +125,10 @@ export function localProvider(path: string): Provider {
       } catch (e: any) {
         throw new Error(explainRemoteError(name, e.message || String(e), creds));
       }
+    },
+
+    checkAccess() {
+      return checkAccess(path, remotes);
     },
 
     submoduleLog(sub, from, to) {

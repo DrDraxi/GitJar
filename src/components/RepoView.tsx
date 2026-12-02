@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData, ResetMode, Stash, WorkingCopy } from '../types';
 import { layoutGraph } from '../lib/graph';
+import { AccessDialog } from './AccessDialog';
 import { canClone, cloneRepo, getCloneProtocol, setCloneProtocol, type CloneProtocol } from '../lib/clone';
 import { routeFor } from './routes';
 import { CommitList, WIP_SHA } from './CommitList';
@@ -10,7 +11,7 @@ import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, typ
 import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
 import {
-  IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
+  IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconKey, IconLab, IconMerge, IconPencil, IconPlus,
   IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp,
 } from './icons';
 
@@ -493,6 +494,9 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         }
       : undefined;
 
+  const [access, setAccess] = useState<{ reason?: string } | null>(null);
+  const checkAccess = useCallback(() => provider.checkAccess!(), [provider]);
+
   async function runAction(name: 'fetch' | 'pull' | 'push' | 'submodule-update') {
     if (!provider.action) return;
     setBusy(name);
@@ -503,7 +507,11 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       toast('ok', via ? `${last} · using ${via}` : last);
       await load(true);
     } catch (e: any) {
-      toast('err', e.message);
+      const msg: string = e.message || String(e);
+      const authish = /permission|denied|403|401|authentication|could not read username|not found|host key|publickey|forbidden|login/i.test(msg);
+      // A sign-in problem: show what does work and how to fix the rest.
+      if (name !== 'submodule-update' && provider.checkAccess && authish) setAccess({ reason: `${name[0].toUpperCase() + name.slice(1)} failed: ${msg.split('\n')[0]}` });
+      else toast('err', msg);
     } finally {
       setBusy(null);
     }
@@ -603,6 +611,11 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               <button className="btn" disabled={!!busy} onClick={() => runAction('push')} title="git push">
                 <IconUp size={15} /> Push
               </button>
+              {provider.checkAccess && (
+                <button className="icon-btn" disabled={!!busy} onClick={() => setAccess({})} title="Check pull and push access">
+                  <IconKey size={15} />
+                </button>
+              )}
             </>
           )}
           {canClone && provider.cloneSource && (
@@ -719,6 +732,9 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       )}
 
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+      {access && provider.checkAccess && (
+        <AccessDialog check={checkAccess} reason={access.reason} onClose={() => setAccess(null)} onChanged={() => load(true)} />
+      )}
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={'toast ' + t.kind}>{t.text}</div>
