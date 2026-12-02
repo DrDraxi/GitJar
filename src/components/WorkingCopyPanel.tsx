@@ -146,20 +146,46 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
 
   async function discard(files: FileChange[], side: Side) {
     const worktreeOnly = side === 'unstaged';
-    const untracked = files.every((f) => f.status === 'untracked');
+    const n = files.length;
+    const newFiles = files.filter((f) => f.status === 'untracked').length;
+    const untracked = newFiles === n;
+    const deleted =
+      newFiles === 0 ? '' : untracked ? '' : ` ${newFiles === 1 ? 'One of them is a new file' : `${newFiles} of them are new files`} and ${newFiles === 1 ? 'is' : 'are'} deleted from disk.`;
     const ok = await confirm({
       title: untracked ? `Delete ${what(files)}?` : `Discard changes to ${what(files)}?`,
       body: untracked
-        ? `${files.length === 1 ? 'It’s a new file' : 'These are new files'}, not in git yet, so ${files.length === 1 ? 'it is' : 'they are'} deleted from disk. This can’t be undone.`
+        ? `${n === 1 ? 'It’s a new file' : 'These are new files'}, not in git yet, so ${n === 1 ? 'it is' : 'they are'} deleted from disk. This can’t be undone.`
         : worktreeOnly
-          ? 'Your unstaged edits are thrown away and the files go back to their staged (or last committed) version. This can’t be undone.'
-          : 'All changes, staged and unstaged, are thrown away and the files go back to the last commit. New files are deleted. This can’t be undone.',
-      confirm: untracked ? 'Delete' : 'Discard',
+          ? `Unstaged edits are thrown away and ${n === 1 ? 'the file goes' : 'the files go'} back to the staged (or last committed) version.${deleted} This can’t be undone.`
+          : `All changes, staged and unstaged, are thrown away and ${n === 1 ? 'the file goes' : 'the files go'} back to the last commit. New files are deleted. This can’t be undone.`,
+      confirm: untracked ? (n === 1 ? 'Delete file' : `Delete ${n} files`) : n === 1 ? 'Discard' : `Discard ${n} files`,
       danger: true,
     });
     if (!ok) return;
     run('Discard', () => ops.discard(pathsOf(files), worktreeOnly), { ok: untracked ? `Deleted ${what(files)}` : `Discarded changes to ${what(files)}` });
   }
+
+  /** Everything back to the last commit: staged, unstaged and new files. */
+  async function discardAll() {
+    const files = [...staged, ...unstaged];
+    if (!files.length) return;
+    const ok = await confirm({
+      title: `Discard all ${plural(totalFiles, 'changed file')}?`,
+      body: 'Every change, staged or not, is thrown away and new files are deleted. Your folder goes back to the last commit. This can’t be undone. Stash instead if you might want them later.',
+      confirm: 'Discard all',
+      danger: true,
+    });
+    if (ok) run('Discard', () => ops.discard([...new Set(pathsOf(files))], false), { ok: 'All changes discarded' });
+  }
+
+  /** Menu and button labels for a group of files. */
+  const label = (verb: string, files: FileChange[], one = '') => (files.length === 1 ? (one || verb) : `${verb} ${files.length} files`);
+  const discardLabel = (files: FileChange[]) =>
+    files.every((x) => x.status === 'untracked')
+      ? label('Delete', files, 'Delete file') + '…'
+      : files.length === 1
+        ? 'Discard changes…'
+        : `Discard changes to ${files.length} files…`;
 
   async function stashFiles(files?: FileChange[]) {
     const r = await prompt({
@@ -181,21 +207,27 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
     if (!(sel.side === side && sel.paths.has(f.path))) setSel({ side, paths: new Set([f.path]) });
     const files = targets(side, f);
     const one = files.length === 1;
-    const items: MenuItem[] = [{ heading: one ? f.path : plural(files.length, 'file') }];
+    const items: MenuItem[] = [{ heading: one ? f.path : `${files.length} selected files` }];
     if (side === 'unstaged') {
-      items.push({ label: 'Stage', icon: <IconPlus size={14} />, onClick: () => stage(files) });
-      items.push({ label: files.every((x) => x.status === 'untracked') ? 'Delete file…' : 'Discard changes…', icon: <IconTrash size={14} />, danger: true, onClick: () => discard(files, side) });
+      items.push({ label: label('Stage', files), icon: <IconPlus size={14} />, onClick: () => stage(files) });
+      items.push({ label: discardLabel(files), icon: <IconTrash size={14} />, danger: true, onClick: () => discard(files, side) });
     } else if (side === 'staged') {
-      items.push({ label: 'Unstage', icon: <IconMinus size={14} />, onClick: () => unstage(files) });
-      items.push({ label: 'Discard all changes…', icon: <IconTrash size={14} />, danger: true, onClick: () => discard(files, side), hint: 'Staged and unstaged, back to the last commit' });
+      items.push({ label: label('Unstage', files), icon: <IconMinus size={14} />, onClick: () => unstage(files) });
+      items.push({
+        label: one ? 'Discard all changes…' : `Discard all changes to ${files.length} files…`,
+        icon: <IconTrash size={14} />,
+        danger: true,
+        onClick: () => discard(files, side),
+        hint: 'Staged and unstaged, back to the last commit',
+      });
     } else {
-      items.push({ label: 'Mark as resolved', icon: <IconCheck size={14} />, onClick: () => run('Resolve', () => ops.resolve(pathsOf(files), 'mark'), { ok: 'Marked as resolved' }), hint: 'Stage the file as it is now. Do this after removing the conflict markers.' });
+      items.push({ label: one ? 'Mark as resolved' : `Mark ${files.length} files as resolved`, icon: <IconCheck size={14} />, onClick: () => run('Resolve', () => ops.resolve(pathsOf(files), 'mark'), { ok: 'Marked as resolved' }), hint: 'Stage as it is now. Do this after removing the conflict markers.' });
       items.push({ label: 'Use my version (ours)', icon: <IconUndo size={14} />, onClick: () => run('Resolve', () => ops.resolve(pathsOf(files), 'ours'), { ok: 'Kept your version' }) });
       items.push({ label: 'Use their version (theirs)', icon: <IconUndo size={14} style={{ transform: 'scaleX(-1)' }} />, onClick: () => run('Resolve', () => ops.resolve(pathsOf(files), 'theirs'), { ok: 'Took their version' }) });
     }
     if (side !== 'conflicted') {
       items.push({ separator: true });
-      items.push({ label: one ? 'Stash this file…' : 'Stash these files…', icon: <IconStash size={14} />, onClick: () => stashFiles(files) });
+      items.push({ label: one ? 'Stash this file…' : `Stash ${files.length} files…`, icon: <IconStash size={14} />, onClick: () => stashFiles(files) });
       if (one && f.status === 'untracked') {
         items.push({ label: 'Add to .gitignore', icon: <IconClose size={14} />, onClick: () => run('Ignore', () => ops.ignore(f.path), { ok: (o) => String(o) }) });
       }
@@ -207,7 +239,7 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
     if (one) {
       items.push({ label: 'Show in folder', icon: <IconFolder size={14} />, onClick: () => run('Show', () => ops.openFile(f.path, true), { ok: '', reload: false }) });
     }
-    items.push({ label: one ? 'Copy path' : 'Copy paths', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(files.map((x) => x.path).join('\n')) });
+    items.push({ label: one ? 'Copy path' : `Copy ${files.length} paths`, icon:<IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(files.map((x) => x.path).join('\n')) });
     openMenu(e, items);
   }
 
@@ -235,10 +267,34 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
     onOpen(side, f);
   }
 
+  /** Keys on a focused list: Ctrl+A selects all, Enter stages / unstages, Delete discards, Esc clears. */
+  function listKeys(e: React.KeyboardEvent, side: Side) {
+    const list = wc?.[side] ?? [];
+    const chosen = sel.side === side ? list.filter((x) => sel.paths.has(x.path)) : [];
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      setSel({ side, paths: new Set(list.map((x) => x.path)) });
+    } else if (e.key === 'Escape' && chosen.length) {
+      e.stopPropagation();
+      setSel({ side, paths: new Set() });
+    } else if (!chosen.length || busy) {
+      return;
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (side === 'unstaged') stage(chosen);
+      else if (side === 'staged') unstage(chosen);
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && side !== 'conflicted') {
+      e.preventDefault();
+      discard(chosen, side);
+    }
+  }
+
   const row = (side: Side, f: FileChange) => {
     const slash = f.path.lastIndexOf('/');
     const isActive = active?.side === side && active.path === f.path;
     const isSel = sel.side === side && sel.paths.has(f.path);
+    const group = targets(side, f);
+    const many = group.length > 1 ? ` ${group.length} selected files` : '';
     return (
       <li key={side + f.path}>
         <div
@@ -253,26 +309,24 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
             <span className="name">{f.path.slice(slash + 1)}</span>
             {slash > 0 && <span className="dir">{f.path.slice(0, slash)}</span>}
           </span>
-          {(f.additions > 0 || f.deletions > 0) && (
-            <span className="fstat">
-              {f.additions > 0 && <span className="add">+{f.additions}</span>}
-              {f.deletions > 0 && <span className="del">−{f.deletions}</span>}
-            </span>
-          )}
+          <span className="fstat">
+            {f.additions > 0 && <span className="add">+{f.additions}</span>}
+            {f.deletions > 0 && <span className="del">−{f.deletions}</span>}
+          </span>
           <span className="row-btns" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
             {side === 'unstaged' && (
               <>
-                <button className="icon-btn tiny" disabled={busy} title={f.status === 'untracked' ? 'Delete file…' : 'Discard changes…'} onClick={() => discard(targets(side, f), side)}>
+                <button className="icon-btn tiny" disabled={busy} title={many ? `Discard${many}…` : discardLabel([f])} onClick={() => discard(group, side)}>
                   <IconTrash size={13} />
                 </button>
-                <button className="icon-btn tiny" disabled={busy} title="Stage" onClick={() => stage(targets(side, f))}><IconPlus size={14} /></button>
+                <button className="icon-btn tiny" disabled={busy} title={many ? `Stage${many}` : 'Stage'} onClick={() => stage(group)}><IconPlus size={14} /></button>
               </>
             )}
             {side === 'staged' && (
-              <button className="icon-btn tiny" disabled={busy} title="Unstage" onClick={() => unstage(targets(side, f))}><IconMinus size={14} /></button>
+              <button className="icon-btn tiny" disabled={busy} title={many ? `Unstage${many}` : 'Unstage'} onClick={() => unstage(group)}><IconMinus size={14} /></button>
             )}
             {side === 'conflicted' && (
-              <button className="icon-btn tiny" disabled={busy} title="Mark as resolved (stage it as it is now)" onClick={() => run('Resolve', () => ops.resolve(pathsOf(targets(side, f)), 'mark'), { ok: 'Marked as resolved' })}>
+              <button className="icon-btn tiny" disabled={busy} title={many ? `Mark${many} as resolved` : 'Mark as resolved (stage it as it is now)'} onClick={() => run('Resolve', () => ops.resolve(pathsOf(group), 'mark'), { ok: 'Marked as resolved' })}>
                 <IconCheck size={14} />
               </button>
             )}
@@ -281,6 +335,12 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
       </li>
     );
   };
+
+  const list = (side: Side, files: FileChange[]) => (
+    <ul className="file-list" tabIndex={0} onKeyDown={(e) => listKeys(e, side)} aria-label={`${side} files`}>
+      {files.map((f) => row(side, f))}
+    </ul>
+  );
 
   async function toggleAmend(on: boolean) {
     setAmend(on);
@@ -334,41 +394,53 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
   return (
     <aside className="detail wc-panel">
       <div className="wc-top">
-        <h2 className="detail-subject">Uncommitted changes</h2>
-        <button className="btn small" disabled={busy || !totalFiles || !!state} onClick={() => stashFiles()} title="git stash push --include-untracked">
+        <h2 className="wc-heading">
+          Changes
+          {wc && <span className="count">{totalFiles}</span>}
+        </h2>
+        <button className="btn small" disabled={busy || !totalFiles || !!state} onClick={() => stashFiles()} title="Put all changes aside (git stash --include-untracked)">
           <IconStash size={14} /> Stash
+        </button>
+        <button className="btn small danger-ghost" disabled={busy || !(staged.length + unstaged.length) || !!state} onClick={discardAll} title="Throw away every change and delete new files">
+          <IconTrash size={13} /> Discard all
         </button>
       </div>
       {error && <div className="error-box">{error}</div>}
       {state && wc && <OpBanner state={state} conflicts={conflicted.length} run={run} ops={ops} onCommitMerge={commit} />}
       {loading && !wc ? (
-        <div className="skeleton tall" />
+        <div className="wc-lists"><div className="skeleton tall" /></div>
       ) : (
         wc && (
           <div className="wc-lists">
             {conflicted.length > 0 && (
               <Section title="Conflicts" count={conflicted.length} tone="warn">
-                <ul className="file-list">{conflicted.map((f) => row('conflicted', f))}</ul>
+                {list('conflicted', conflicted)}
               </Section>
             )}
             <Section
               title="Unstaged"
               count={unstaged.length}
-              actions={unstaged.length > 0 && (
-                <button className="link-btn" disabled={busy} onClick={() => stage(unstaged)}>Stage all</button>
-              )}
+              actions={
+                <button className="head-btn" disabled={busy || !unstaged.length} onClick={() => stage(unstaged)} title="Stage every unstaged file">
+                  <IconPlus size={13} /> Stage all
+                </button>
+              }
             >
-              {unstaged.length ? <ul className="file-list">{unstaged.map((f) => row('unstaged', f))}</ul> : <div className="wc-none">Nothing here.</div>}
+              {unstaged.length ? list('unstaged', unstaged) : <div className="wc-none">No unstaged changes.</div>}
             </Section>
             <Section
               title="Staged"
               count={staged.length}
-              actions={staged.length > 0 && <button className="link-btn" disabled={busy} onClick={() => unstage(staged)}>Unstage all</button>}
+              actions={
+                <button className="head-btn" disabled={busy || !staged.length} onClick={() => unstage(staged)} title="Move every staged file back to unstaged">
+                  <IconMinus size={13} /> Unstage all
+                </button>
+              }
             >
               {staged.length ? (
-                <ul className="file-list">{staged.map((f) => row('staged', f))}</ul>
+                list('staged', staged)
               ) : (
-                <div className="wc-none">{empty ? 'Working folder is clean.' : 'Stage files (or single lines from the diff) to choose what goes into the commit.'}</div>
+                <div className="wc-none">{empty ? 'Working folder is clean.' : 'Stage files, or single lines from the diff, to choose what goes into the commit.'}</div>
               )}
             </Section>
           </div>

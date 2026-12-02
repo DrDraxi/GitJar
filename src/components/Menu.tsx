@@ -179,7 +179,7 @@ function Dialog({ pending, done }: { pending: Pending; done: () => void }) {
           <label className="dialog-field">
             {pending.opts.label && <span>{pending.opts.label}</span>}
             <input ref={inputRef} value={value} placeholder={pending.opts.placeholder} onChange={(e) => setValue(e.target.value)} />
-            {error && <span className="dialog-error">{error}</span>}
+            {pending.opts.validate && <span className="dialog-error">{error}</span>}
           </label>
         )}
         {o.checkbox && (

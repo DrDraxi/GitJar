@@ -127,8 +127,8 @@ export function localProvider(path: string): Provider {
       }
     },
 
-    checkAccess() {
-      return checkAccess(path, remotes);
+    checkAccess(opts) {
+      return checkAccess(path, remotes, opts);
     },
 
     submoduleLog(sub, from, to) {

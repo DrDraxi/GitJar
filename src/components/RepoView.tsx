@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData, ResetMode, Stash, WorkingCopy } from '../types';
 import { layoutGraph } from '../lib/graph';
-import { AccessDialog } from './AccessDialog';
+import { AccessLight, AccessPopover, type AccessState } from './AccessDialog';
+import { mainReport } from '../lib/remoteAccess';
 import { canClone, cloneRepo, getCloneProtocol, setCloneProtocol, type CloneProtocol } from '../lib/clone';
 import { routeFor } from './routes';
 import { CommitList, WIP_SHA } from './CommitList';
@@ -11,11 +12,16 @@ import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, typ
 import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
 import {
-  IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconKey, IconLab, IconMerge, IconPencil, IconPlus,
+  IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
   IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp,
 } from './icons';
 
 type Toast = { id: number; kind: 'ok' | 'err'; text: string };
+
+/** Access check results per repo, so switching tabs doesn't re-ask the servers. */
+const accessCache = new Map<string, AccessState & { remotes: string }>();
+/** How long a background access check counts as fresh. */
+const ACCESS_FRESH_MS = 10 * 60_000;
 
 type Props = {
   provider: Provider;
@@ -30,6 +36,67 @@ export function RepoView(props: Props) {
       <RepoViewInner {...props} />
     </DialogHost>
   );
+}
+
+// Sidebar and right panel widths: drag the borders, double-click to reset.
+const LAYOUT_KEY = 'gj.layout';
+const DEFAULT_LAYOUT = { side: 250, detail: 360 };
+const LIMITS = { side: [180, 440], detail: [280, 680] } as const;
+function readLayout(): typeof DEFAULT_LAYOUT {
+  try {
+    return { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}') };
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
+
+function useLayout() {
+  const [layout, setLayout] = useState(readLayout);
+  // Other tabs share the setting.
+  useEffect(() => {
+    const on = (e: StorageEvent) => e.key === LAYOUT_KEY && setLayout(readLayout());
+    const local = () => setLayout(readLayout());
+    window.addEventListener('storage', on);
+    window.addEventListener('gj-layout', local);
+    return () => {
+      window.removeEventListener('storage', on);
+      window.removeEventListener('gj-layout', local);
+    };
+  }, []);
+  const save = (next: typeof DEFAULT_LAYOUT) => {
+    setLayout(next);
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(next));
+    } catch {
+      /* fine, just not remembered */
+    }
+    window.dispatchEvent(new Event('gj-layout'));
+  };
+  const drag = (edge: 'side' | 'detail') => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const start = layout[edge];
+    const [lo, hi] = LIMITS[edge];
+    let next = layout;
+    document.body.classList.add('resizing');
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const w = Math.round(Math.min(hi, Math.max(lo, edge === 'side' ? start + dx : start - dx)));
+      next = { ...layout, [edge]: w };
+      setLayout(next);
+    };
+    const up = () => {
+      document.body.classList.remove('resizing');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      save(next);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const reset = (edge: 'side' | 'detail') => () => save({ ...layout, [edge]: DEFAULT_LAYOUT[edge] });
+  return { layout, drag, reset };
 }
 
 const shortName = (r: Ref) => (r.kind === 'remote' ? r.name.split('/').slice(1).join('/') : r.name);
@@ -60,6 +127,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const [scrollTo, setScrollTo] = useState<{ sha: string; n: number } | null>(null);
   const cache = useRef(new Map<string, CommitDetail>());
   const searchRef = useRef<HTMLInputElement>(null);
+  const panes = useLayout();
 
   const toast = useCallback((kind: Toast['kind'], text: string) => {
     const id = Date.now() + Math.random();
@@ -494,8 +562,48 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         }
       : undefined;
 
+  // Pull / push access: checked quietly in the background, shown as a light
+  // next to Push. The popover opens on click, or by itself after a sign-in failure.
   const [access, setAccess] = useState<{ reason?: string } | null>(null);
-  const checkAccess = useCallback(() => provider.checkAccess!(), [provider]);
+  const remotesKey = (data?.repo.remotes ?? []).map((r) => `${r.name} ${r.url}`).join('|');
+  const [accessState, setAccessState] = useState<AccessState>(() => accessCache.get(provider.key) ?? { reports: null, checking: false });
+  const accessRun = useRef(0);
+  const accessBusy = useRef(false);
+  const recheckAccess = useCallback(
+    (quiet: boolean) => {
+      if (!provider.checkAccess) return;
+      const id = ++accessRun.current;
+      accessBusy.current = true;
+      setAccessState((s) => ({ ...s, checking: true, error: undefined }));
+      provider.checkAccess({ quiet }).finally(() => id === accessRun.current && (accessBusy.current = false)).then(
+        (reports) => {
+          if (id !== accessRun.current) return;
+          const st = { reports, checking: false, at: Date.now() };
+          accessCache.set(provider.key, { ...st, remotes: remotesKey });
+          setAccessState(st);
+        },
+        (e) => id === accessRun.current && setAccessState((s) => ({ ...s, checking: false, error: e.message || String(e), at: Date.now() })),
+      );
+    },
+    [provider, remotesKey],
+  );
+  useEffect(() => {
+    if (!provider.checkAccess || !remotesKey || !active) return;
+    const stale = () => {
+      const c = accessCache.get(provider.key);
+      return !c || c.remotes !== remotesKey || Date.now() - (c.at ?? 0) > ACCESS_FRESH_MS;
+    };
+    // Let the repo finish loading first.
+    const t = stale() ? setTimeout(() => recheckAccess(true), 1500) : undefined;
+    const onFocus = () => stale() && !accessBusy.current && recheckAccess(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [provider, remotesKey, active, recheckAccess]);
+  const headRef = data?.repo.refs.find((r) => r.kind === 'local' && r.isHead);
+  const mainAccess = accessState.reports ? mainReport(accessState.reports, headRef?.upstream) : undefined;
 
   async function runAction(name: 'fetch' | 'pull' | 'push' | 'submodule-update') {
     if (!provider.action) return;
@@ -506,12 +614,16 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       const last = output.trim().split('\n').slice(-1)[0] || done;
       toast('ok', via ? `${last} · using ${via}` : last);
       await load(true);
+      // It worked, so an earlier warning may be out of date.
+      if (name !== 'submodule-update' && mainAccess && mainAccess.level !== 'ok') recheckAccess(true);
     } catch (e: any) {
       const msg: string = e.message || String(e);
       const authish = /permission|denied|403|401|authentication|could not read username|not found|host key|publickey|forbidden|login/i.test(msg);
       // A sign-in problem: show what does work and how to fix the rest.
-      if (name !== 'submodule-update' && provider.checkAccess && authish) setAccess({ reason: `${name[0].toUpperCase() + name.slice(1)} failed: ${msg.split('\n')[0]}` });
-      else toast('err', msg);
+      if (name !== 'submodule-update' && provider.checkAccess && authish) {
+        setAccess({ reason: `${name[0].toUpperCase() + name.slice(1)} failed: ${msg.split('\n')[0]}` });
+        recheckAccess(true);
+      } else toast('err', msg);
     } finally {
       setBusy(null);
     }
@@ -605,16 +717,37 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               <button className="btn" disabled={!!busy} onClick={() => runAction('fetch')} title="git fetch --all --prune">
                 <IconFetch size={15} className={busy === 'fetch' ? 'spin-soft' : ''} /> Fetch
               </button>
-              <button className="btn" disabled={!!busy} onClick={() => runAction('pull')} title="git pull --ff-only">
-                <IconDown size={15} /> Pull
+              <button
+                className={'btn' + (mainAccess?.level === 'bad' ? ' warn' : '')}
+                disabled={!!busy}
+                onClick={() => runAction('pull')}
+                title={'git pull --ff-only' + (headRef?.behind ? `\n${headRef.behind} new commit${headRef.behind === 1 ? '' : 's'} on ${headRef.upstream}` : '') + (mainAccess?.level === 'bad' ? `\n${mainAccess.summary}` : '')}
+              >
+                <IconDown size={15} className={busy === 'pull' ? 'spin-soft' : ''} /> Pull
+                {!!headRef?.behind && <span className="btn-count">{headRef.behind}</span>}
               </button>
-              <button className="btn" disabled={!!busy} onClick={() => runAction('push')} title="git push">
-                <IconUp size={15} /> Push
+              <button
+                className={'btn' + (mainAccess && mainAccess.level !== 'ok' ? ' warn' : '')}
+                disabled={!!busy}
+                onClick={() => runAction('push')}
+                title={'git push' + (headRef?.ahead ? `\n${headRef.ahead} commit${headRef.ahead === 1 ? '' : 's'} to push` : '') + (mainAccess && mainAccess.level !== 'ok' ? `\n${mainAccess.summary}` : '')}
+              >
+                <IconUp size={15} className={busy === 'push' ? 'spin-soft' : ''} /> Push
+                {!!headRef?.ahead && <span className="btn-count">{headRef.ahead}</span>}
               </button>
-              {provider.checkAccess && (
-                <button className="icon-btn" disabled={!!busy} onClick={() => setAccess({})} title="Check pull and push access">
-                  <IconKey size={15} />
-                </button>
+              {provider.checkAccess && !!remotesKey && (
+                <span className="access-wrap">
+                  <AccessLight state={accessState} main={mainAccess} open={!!access} onClick={() => setAccess(access ? null : {})} />
+                  {access && (
+                    <AccessPopover
+                      state={accessState}
+                      reason={access.reason}
+                      onRecheck={() => recheckAccess(false)}
+                      onClose={() => setAccess(null)}
+                      onChanged={() => load(true)}
+                    />
+                  )}
+                </span>
               )}
             </>
           )}
@@ -649,7 +782,9 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       ) : !data ? (
         <div className="center-msg"><div className="loader" /><span className="muted">Reading history…</span></div>
       ) : (
-        <div className="workspace">
+        <div className="workspace" style={{ '--side-w': `${panes.layout.side}px`, '--detail-w': `${panes.layout.detail}px` } as React.CSSProperties}>
+          <div className="resizer side" onPointerDown={panes.drag('side')} onDoubleClick={panes.reset('side')} title="Drag to resize · double-click to reset" />
+          <div className="resizer detail" onPointerDown={panes.drag('detail')} onDoubleClick={panes.reset('detail')} title="Drag to resize · double-click to reset" />
           <Sidebar
             repo={data.repo}
             filter={branchFilter}
@@ -732,9 +867,6 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       )}
 
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
-      {access && provider.checkAccess && (
-        <AccessDialog check={checkAccess} reason={access.reason} onClose={() => setAccess(null)} onChanged={() => load(true)} />
-      )}
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={'toast ' + t.kind}>{t.text}</div>

@@ -25,7 +25,11 @@ export interface Fix {
   action?: { label: string; run: () => Promise<unknown> };
 }
 
+/** ok: pull and push work. warn: pull works, push doesn't. bad: can't even pull. */
+export type AccessLevel = 'ok' | 'warn' | 'bad';
+
 export interface AccessReport {
+  level: AccessLevel;
   name: string;
   url: string;
   /** What kind of server, in words: "GitHub", "Gitea / Forgejo", "git.example.com"… */
@@ -162,11 +166,12 @@ function sshFixes(kind: ConnKind | null, host: string, path: string, read: Acces
 }
 
 /** Checks every remote of the repo at `path`. Talks to each server a few times. */
-export async function checkAccess(path: string, remotes: { name: string; url: string }[]): Promise<AccessReport[]> {
+export async function checkAccess(path: string, remotes: { name: string; url: string }[], opts: { quiet?: boolean } = {}): Promise<AccessReport[]> {
   const creds = await remoteCredentials(remotes);
   const raw = await call<{ name: string; url: string; read: AccessResult; write: AccessResult }[]>('remote-access', {
     path,
     remotes: creds.map(({ url, auths }) => ({ url, auths })),
+    quiet: !!opts.quiet,
   });
   return raw.map((r) => {
     const setUrl = (u: string) => call('remote/set-url', { path, name: r.name, url: u });
@@ -176,7 +181,8 @@ export async function checkAccess(path: string, remotes: { name: string; url: st
     const host = parsed?.host ?? '';
     const repoPath = parsed?.path ?? r.name;
     const kind = host ? kindOf(host) : null;
-    const server = kind ? (kind === 'github' ? 'GitHub' : `${KIND_NAME[kind]} (${host})`) : host || 'this server';
+    const localPath = !host && !/^[a-z][\w+.-]*:\/\//i.test(r.url);
+    const server = kind ? (kind === 'github' ? 'GitHub' : `${KIND_NAME[kind]} (${host})`) : host || (localPath ? 'Folder on this computer' : 'this server');
     const own = ssh ? 'your SSH keys' : "this computer's git login";
     const via = (a: AccessResult) => (a.used != null ? c?.labels[a.used] : own);
     // The connection's answer ("Write access not granted") says more than a missing git login.
@@ -216,6 +222,24 @@ export async function checkAccess(path: string, remotes: { name: string; url: st
     else if (notFound(read.error)) summary = `Can’t pull or push: ${host || 'the server'} says the repository doesn’t exist for the logins GitJar tried.`;
     else summary = "Can't pull or push.";
 
-    return { name: r.name, url: r.url, server, transport, read, write, summary, fixes };
+    const level: AccessLevel = !read.ok ? 'bad' : write.ok || noCommits(r.write.ownError) ? 'ok' : 'warn';
+    return { level, name: r.name, url: r.url, server, transport, read, write, summary, fixes };
   });
+}
+
+/** The remote that matters most: the current branch's upstream, else origin, else the first. */
+export function mainReport(reports: AccessReport[], upstream?: string): AccessReport | undefined {
+  const remote = upstream?.split('/')[0];
+  return reports.find((r) => r.name === remote) ?? reports.find((r) => r.name === 'origin') ?? reports[0];
+}
+
+const RANK: Record<AccessLevel, number> = { ok: 0, warn: 1, bad: 2 };
+export const worstLevel = (reports: AccessReport[]): AccessLevel =>
+  reports.reduce<AccessLevel>((w, r) => (RANK[r.level] > RANK[w] ? r.level : w), 'ok');
+
+/** One short line for a tooltip or a status label. */
+export function shortStatus(r: AccessReport): string {
+  if (r.level === 'ok') return r.read.via === r.write.via || !r.write.via ? `Pull and push work · ${r.read.via}` : `Pull and push work`;
+  if (r.level === 'warn') return `Push is refused${r.read.via ? ` · pull works with ${r.read.via}` : ''}`;
+  return r.summary.replace(/^Can.t pull or push: /, '').replace(/\.$/, '');
 }

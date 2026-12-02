@@ -213,7 +213,7 @@ export function Home() {
               <span className="s-icon"><ConnIcon c={c} size={22} /></span>
               <span className="s-text">
                 <span className="s-name">{connectionName(c)}</span>
-                <span className="s-sub">{c.kind === 'github' ? (c.owner ? 'GitHub organization' : 'GitHub') : connectionName(c) === c.host ? KIND_NAME[c.kind] : c.host}</span>
+                <span className="s-sub">{c.kind === 'github' ? (c.owner ? 'GitHub organization' : c.auth === 'none' ? 'GitHub · public repos' : 'GitHub account') : connectionName(c) === c.host ? KIND_NAME[c.kind] : c.host}</span>
               </span>
             </button>
           ))}
