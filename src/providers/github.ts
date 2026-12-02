@@ -1,7 +1,8 @@
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
 import { clip, markSubmodule } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
-import { resolveGithubTokens, type ResolvedToken } from '../lib/store';
+import type { ResolvedToken } from '../lib/store';
+import { GITHUB_HOST, resolveTokens } from '../lib/connections';
 
 const API = 'https://api.github.com';
 
@@ -19,14 +20,15 @@ class GitHubError extends Error {}
 export function githubProvider(owner: string, repo: string): Provider {
   let token = '';
   /** The token that last worked for this repo; tried first next time. */
-  let preferred: ResolvedToken['source'] | null = null;
+  let preferred: string | null = null;
+  const tokens = () => resolveTokens('github', GITHUB_HOST, owner);
   const base = `/repos/${owner}/${repo}`;
   const web = `https://github.com/${owner}/${repo}`;
   const NONE: ResolvedToken = { token: '', source: 'none' };
 
   async function gh<T>(path: string, init?: RequestInit): Promise<T> {
-    const list = await resolveGithubTokens();
-    let i = Math.max(0, list.findIndex((t) => t.source === preferred));
+    const list = await tokens();
+    let i = Math.max(0, list.findIndex((t) => t.token === preferred));
     let res: Response;
     let auth: ResolvedToken;
     for (;;) {
@@ -54,7 +56,7 @@ export function githubProvider(owner: string, repo: string): Provider {
           i++;
           continue;
         }
-        preferred = auth.source;
+        preferred = auth.token;
         return body;
       }
       break;
@@ -62,26 +64,26 @@ export function githubProvider(owner: string, repo: string): Provider {
     if (res.status === 401) {
       throw new GitHubError(
         auth.source === 'app'
-          ? 'Your GitHub sign-in has expired. Sign in again on the start screen.'
+          ? `The GitHub sign-in for ${auth.label} has expired. Sign in again on the start screen.`
           : auth.source === 'gh'
             ? 'GitHub rejected the token from your gh login. Run `gh auth login` again.'
-            : 'GitHub rejected the saved token. Update it on the start screen.',
+            : `GitHub rejected the saved token${auth.label ? ` of ${auth.label}` : ''}. Replace it on the start screen.`,
       );
     }
     if ((res.status === 403 || res.status === 429) && res.headers.get('x-ratelimit-remaining') === '0') {
       throw new GitHubError(
         token
           ? 'GitHub rate limit reached. Try again in a little while.'
-          : 'GitHub allows 60 anonymous requests per hour and they are used up. Sign in with GitHub to keep going.',
+          : 'GitHub allows 60 anonymous requests per hour and they are used up. Add a GitHub account on the start screen to keep going.',
       );
     }
     if (res.status === 404) {
       throw new GitHubError(
         auth.source === 'app'
-          ? `Repository ${owner}/${repo} not found. If it's private, install GitJar on the account that owns it (start screen → GitHub).`
+          ? `Repository ${owner}/${repo} not found. If it's private, install GitJar on ${owner} (start screen → your GitHub account → Add an organization).`
           : token
             ? `Repository ${owner}/${repo} not found (or the token can't see it).`
-            : `Repository ${owner}/${repo} not found. Private repos need you to sign in with GitHub.`,
+            : `Repository ${owner}/${repo} not found. Private repos need a GitHub account: add one on the start screen.`,
       );
     }
     let msg = `GitHub request failed (${res.status})`;
@@ -246,7 +248,7 @@ export function githubProvider(owner: string, repo: string): Provider {
         webUrl: meta.html_url,
         note:
           hidden > 0
-            ? `Without a token only ${shown.size} of ${branches.length}${branches.length === 100 ? '+' : ''} branches are loaded. Sign in with GitHub to see them all.`
+            ? `Without a token only ${shown.size} of ${branches.length}${branches.length === 100 ? '+' : ''} branches are loaded. Add a GitHub account to see them all.`
             : undefined,
       },
       commits: dateOrder(commits),
@@ -257,7 +259,7 @@ export function githubProvider(owner: string, repo: string): Provider {
     kind: 'github',
     key: `${owner}/${repo}`,
 
-    load: async () => ((await resolveGithubTokens()).length ? loadGraphQL() : loadRest()),
+    load: async () => ((await tokens()).length ? loadGraphQL() : loadRest()),
 
     async getCommit(sha): Promise<CommitDetail> {
       const c = await gh<any>(`${base}/commits/${sha}`);

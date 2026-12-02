@@ -1,7 +1,7 @@
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
 import { clip, countLines, markSubmodule } from '../lib/diff';
 import { dateOrder } from '../lib/order';
-import { resolveToken } from '../lib/store';
+import { resolveTokens } from '../lib/connections';
 
 export const DEFAULT_GITLAB_HOST = 'gitlab.com';
 
@@ -20,22 +20,36 @@ export function parseGitlabInput(input: string, fallbackHost = DEFAULT_GITLAB_HO
 }
 
 export function gitlabProvider(host: string, projectPath: string): Provider {
-  const tokenP = resolveToken('gitlab', host);
   const api = `https://${host}/api/v4`;
   const id = encodeURIComponent(projectPath);
   const web = `https://${host}/${projectPath}`;
+  /** The token that last worked for this project; tried first next time. */
+  let preferred: string | null = null;
 
   async function gl<T>(path: string): Promise<T> {
-    const { token } = await tokenP;
-    let res: Response;
-    try {
-      res = await fetch(api + path, { headers: token ? { 'PRIVATE-TOKEN': token } : {} });
-    } catch {
-      throw new Error(`Could not reach ${host}. Check the host name, or the server may not allow browser access (CORS).`);
+    // Every token for this host, best first; on 401/404 try the next one.
+    const list = await resolveTokens('gitlab', host, projectPath.split('/')[0]);
+    const tries = list.length ? [...list] : [{ token: '', source: 'none' as const, label: undefined }];
+    const pi = tries.findIndex((t) => t.token === preferred);
+    if (pi > 0) tries.unshift(...tries.splice(pi, 1));
+    let res!: Response;
+    let token = '';
+    let label: string | undefined;
+    for (let i = 0; i < tries.length; i++) {
+      ({ token, label } = tries[i]);
+      try {
+        res = await fetch(api + path, { headers: token ? { 'PRIVATE-TOKEN': token } : {} });
+      } catch {
+        throw new Error(`Could not reach ${host}. Check the host name, or the server may not allow browser access (CORS).`);
+      }
+      if (res.ok) {
+        preferred = token;
+        return res.json();
+      }
+      if (res.status !== 401 && res.status !== 404) break;
     }
-    if (res.ok) return res.json();
-    if (res.status === 401) throw new Error(token ? 'GitLab rejected the saved token.' : 'This GitLab project needs a token.');
-    if (res.status === 404) throw new Error(`Project ${projectPath} not found on ${host}${token ? '' : '. Private projects need a token'}.`);
+    if (res.status === 401) throw new Error(token ? `GitLab rejected the saved token${label ? ` of ${label}` : ''}.` : 'This GitLab project needs a token.');
+    if (res.status === 404) throw new Error(`Project ${projectPath} not found on ${host}${token ? '' : '. Private projects need a token: add this server on the start screen'}.`);
     if (res.status === 429) throw new Error('GitLab rate limit reached. Try again shortly.');
     throw new Error(`GitLab request failed (${res.status})`);
   }

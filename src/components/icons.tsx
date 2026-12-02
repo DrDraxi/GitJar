@@ -25,6 +25,7 @@ export const IconFetch = make(<><path d="M12 3v10" /><path d="m8 9 4 4 4-4" /><p
 export const IconExternal = make(<><path d="M14 4h6v6" /><path d="M20 4 11 13" /><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" /></>);
 // A box inside a box: a repository inside a repository.
 export const IconSubmodule = make(<><rect x="3" y="3" width="18" height="18" rx="2.5" /><rect x="9" y="9" width="9" height="9" rx="1.5" /></>);
+export const IconPlus = make(<path d="M12 5v14M5 12h14" />);
 export const IconClose = make(<path d="M6 6l12 12M18 6 6 18" />);
 export const IconChevron = make(<path d="m9 6 6 6-6 6" />);
 export const IconCopy = make(<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>);
