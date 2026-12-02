@@ -7,7 +7,7 @@ A clean, fast git GUI. It works as a **desktop app** for your local repositories
 - Commit details with a per-file diff viewer
 - Local repos: double-click a branch to check it out; Fetch / Pull (fast-forward only) / Push buttons
 - Submodules: listed in the sidebar with their state (not cloned, moved to another commit, changed inside, conflict). Double-click one to open it in its own tab; **Update** runs `git submodule update --init --recursive`. A commit that moves a submodule shows the commits it brings in or takes out instead of a raw diff (GitHub and GitLab show the old and new commit)
-- GitHub (github.com) and GitLab (gitlab.com or a self-hosted instance), public repos without a token, private ones with a token
+- GitHub (github.com) and GitLab (gitlab.com or a self-hosted instance), public repos without signing in, private ones after **Sign in with GitHub** (or with a token)
 - Search commits by message, author, id or branch name (Ctrl/Cmd+F); ↑/↓ to move through commits
 - Tabs for open repos (in the title bar of the desktop app). They're remembered between launches, and you can drag them to reorder or middle-click to close. Background tabs stay loaded; local repos refresh when you come back to them. Shortcuts: Ctrl+T start screen, Ctrl+W close, Ctrl+Tab / Ctrl+Shift+Tab cycle, Ctrl+1…9 jump. Browsers keep Ctrl+T/W for themselves, so those two only work in the desktop app.
 
@@ -53,17 +53,35 @@ Settings are kept in `~/.gitjar/config.json`.
 
 To use local repos from a browser, run the app's backend on its own: `gitjar --serve --dist <path to dist>` (or `npm run serve`) and open http://localhost:7420.
 
+### Hosting it on Cloudflare (with GitHub sign-in)
+
+`worker/` is a small Cloudflare Worker that serves `dist/` and finishes the GitHub sign-in: GitHub's token endpoint needs the app's client secret and doesn't accept calls from a web page, so the worker swaps the one-time code (and later the refresh token) for the browser. It stores and logs nothing.
+
+1. Put the GitHub App's client ID in `github-app.json` and in `worker/wrangler.jsonc` (`GITHUB_CLIENT_ID`).
+2. In the GitHub App's settings, generate a client secret, then from `worker/`: `npx wrangler secret put GITHUB_CLIENT_SECRET` and paste it.
+3. `npm run deploy:web` (builds the site and deploys the worker).
+4. Add the site's address (`https://git.jares.io/`, set in `worker/wrangler.jsonc`) as a **Callback URL** in the GitHub App.
+
 Links are shareable:
 
 - `#/github/<owner>/<repo>`
 - `#/gitlab/<host>/<group>/<project>`
 - `#/local/<url-encoded path>` (desktop / `--serve` only)
 
+## Signing in to GitHub
+
+In the desktop app (or `--serve`), **Sign in with GitHub** on the start screen shows a code that you approve on github.com, like `gh auth login`. On the web version it's the usual GitHub sign-in page. That unlocks private repos and all branches, and lifts the 60-requests-an-hour limit.
+
+- It uses the GitJar GitHub App, which can only **read** repository contents. It sees private repos only on accounts where the app is installed (the start screen links to the install page).
+- The desktop app keeps the sign-in in the system credential store (Windows Credential Manager, macOS Keychain); the web version keeps it in that browser's localStorage. The access token lasts 8 hours and is renewed automatically; the renewal lasts 6 months.
+- **Sign out** forgets it on this computer. To revoke it on GitHub as well, use [Authorized GitHub Apps](https://github.com/settings/apps/authorizations).
+- The app's client ID lives in `github-app.json` (`clientId`, plus `appSlug` for the install link). It isn't a secret. To build against your own GitHub App, set `GITJAR_GITHUB_CLIENT_ID` when building.
+
 ## Tokens
 
-Tokens are optional. In the desktop app (or `--serve`), GitJar borrows the token of your signed-in **`gh`** CLI (and **`glab`**, if installed) automatically. It asks for it each time and keeps it in memory only, so `gh auth logout` or switching accounts takes effect right away. A token you type in on the start screen takes priority. Typed-in tokens are stored in the browser's localStorage on that device. Either kind is sent only to the API it belongs to.
+Tokens are optional, and a GitHub sign-in replaces them. GitJar tries what it has in this order and moves to the next when a repo isn't visible: the GitHub sign-in, a token you typed in, then your signed-in **`gh`** CLI. The `gh` (and **`glab`**) token is borrowed each time and kept in memory only, so `gh auth logout` or switching accounts takes effect right away. Typed-in tokens are stored in the browser's localStorage on that device. Every token is sent only to the API it belongs to.
 
-- **GitHub:** a fine-grained token with read-only *Contents* and *Metadata*. Without one, GitHub allows 60 requests an hour, so only the default branch plus 8 others are loaded. With one, the 50 most recently updated branches are loaded.
+- **GitHub:** a fine-grained token with read-only *Contents* and *Metadata*. Without any token, GitHub allows 60 requests an hour, so only the default branch plus 8 others are loaded. With one, the 50 most recently updated branches are loaded.
 - **GitLab:** a personal access token with `read_api`, saved per host.
 
 ## How it fits together
@@ -76,10 +94,13 @@ src/                  React UI (Vite)
 src-tauri/            desktop app (Tauri 2, Rust)
   src/git.rs          git CLI wrapper
   src/workspace.rs    folders + repo discovery
+  src/github_auth.rs  Sign in with GitHub (device flow, credential store)
   src/api.rs          one dispatcher used by both front doors:
   src/main.rs           - the Tauri command `api` (desktop)
   src/server.rs         - `--serve`: the same API over HTTP on 127.0.0.1 (browser)
 bin/gjar.mjs          the `gjar` command
+worker/               Cloudflare Worker that hosts the web version and finishes its GitHub sign-in
+github-app.json       GitHub App client ID (public), used by the desktop app and the web version
 ```
 
 The HTTP server listens on 127.0.0.1 only and refuses requests whose Host or Origin isn't a loopback address. Git always runs with argument lists, never through a shell.
