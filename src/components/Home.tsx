@@ -7,6 +7,7 @@ import { timeAgo } from '../lib/format';
 import { IconClose, IconFolder, IconHub, IconKey, IconLab } from './icons';
 import { LocalRepos } from './LocalRepos';
 import { GithubSignIn } from './GithubSignIn';
+import { GithubRepos } from './GithubRepos';
 import { routeFor } from './routes';
 import { desktop as desktopApi } from '../lib/desktop';
 
@@ -164,6 +165,8 @@ export function Home() {
         </div>
 
         {hasLocal && <LocalRepos />}
+
+        <GithubRepos />
 
         {recents.length > 0 && (
           <section className="recents">

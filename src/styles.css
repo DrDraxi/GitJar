@@ -209,6 +209,8 @@ input::placeholder { color: #5b6175; }
 .t-branch { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .t-branch svg { flex: none; }
 .t-time { margin-left: auto; white-space: nowrap; }
+.t-owner { color: var(--muted); font-weight: 500; }
+.t-private { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 
 .recents { margin-top: 36px; }
 .recents h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
