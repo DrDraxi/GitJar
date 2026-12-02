@@ -371,6 +371,52 @@ pub fn ignore(root: &Path, path: &str) -> Result<String> {
     Ok(format!("Added {path} to .gitignore"))
 }
 
+// ---------- undo, blame, history ----------
+
+/// The index as a tree object, so a stage / unstage can be undone exactly
+/// (partial staging included). Fails while conflicts are unresolved.
+pub fn index_snapshot(root: &Path) -> Result<String> {
+    Ok(run(root, &["write-tree"])?.trim().to_string())
+}
+
+/// Put the index back to a snapshot from `index_snapshot`.
+pub fn index_restore(root: &Path, tree: &str) -> Result<String> {
+    run(root, &["read-tree", assert_sha(tree)?])?;
+    Ok(String::new())
+}
+
+fn repo_rel(path: &str) -> Result<&str> {
+    let rel = Path::new(path);
+    if path.is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(ApiError::bad("Bad path"));
+    }
+    Ok(path)
+}
+
+/// `git blame --porcelain` of a file, at a commit or (no rev) as it is on disk.
+pub fn blame(root: &Path, path: &str, rev: Option<&str>) -> Result<String> {
+    let path = repo_rel(path)?;
+    let mut args = vec!["blame", "--porcelain", "-w"];
+    if let Some(r) = rev.filter(|r| !r.is_empty()) {
+        args.push(assert_sha(r)?);
+    }
+    args.push("--");
+    args.push(path);
+    run(root, &args)
+}
+
+/// Commits that touched a file, following renames. One per line:
+/// sha, author, email, unix time, subject, separated by 0x1f.
+pub fn file_history(root: &Path, path: &str) -> Result<String> {
+    let path = repo_rel(path)?;
+    run(root, &["log", "--follow", "-n", "300", "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s", "--", path])
+}
+
+/// Every tracked file (for the command palette), NUL separated.
+pub fn list_files(root: &Path) -> String {
+    run_ok(root, &["ls-files", "-z"])
+}
+
 /// A file inside the repo, from its repo-relative path (never outside it).
 fn file_in_repo(root: &Path, path: &str) -> Result<PathBuf> {
     let rel = Path::new(path);

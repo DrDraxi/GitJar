@@ -2,7 +2,54 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FileChange, LocalOps, OpState, WorkingCopy } from '../types';
 import { FileStatus } from './FileList';
 import { useDialogs, type MenuItem } from './Menu';
-import { IconCheck, IconClose, IconCopy, IconExternal, IconFolder, IconMinus, IconPlus, IconStash, IconTrash, IconUndo } from './icons';
+import { IconCheck, IconChevron, IconClose, IconCopy, IconExternal, IconFolder, IconList, IconMinus, IconPlus, IconStash, IconTrash, IconTree, IconUndo } from './icons';
+import { setPrefs, usePrefs } from '../lib/prefs';
+
+/** A row of the folder tree: a folder (with every file under it) or a file. */
+type TreeRow =
+  | { kind: 'dir'; key: string; name: string; depth: number; files: FileChange[] }
+  | { kind: 'file'; key: string; file: FileChange; depth: number };
+
+interface Dir {
+  dirs: Map<string, Dir>;
+  files: FileChange[];
+}
+
+/** Folders first, then files, A to Z; folders with one subfolder and no files merge ("src/lib"). */
+function treeRows(files: FileChange[], collapsed: Set<string>, side: string): TreeRow[] {
+  const root: Dir = { dirs: new Map(), files: [] };
+  for (const f of files) {
+    const parts = f.path.split('/');
+    let d = root;
+    for (const p of parts.slice(0, -1)) {
+      if (!d.dirs.has(p)) d.dirs.set(p, { dirs: new Map(), files: [] });
+      d = d.dirs.get(p)!;
+    }
+    d.files.push(f);
+  }
+  const all = (d: Dir): FileChange[] => [...d.files, ...[...d.dirs.values()].flatMap(all)];
+  const rows: TreeRow[] = [];
+  const walk = (d: Dir, depth: number, prefix: string) => {
+    for (const name of [...d.dirs.keys()].sort((a, b) => a.localeCompare(b))) {
+      let sub = d.dirs.get(name)!;
+      let label = name;
+      while (sub.files.length === 0 && sub.dirs.size === 1) {
+        const [n, only] = [...sub.dirs.entries()][0];
+        label += '/' + n;
+        sub = only;
+      }
+      const path = prefix + label;
+      const key = side + ':' + path;
+      rows.push({ kind: 'dir', key, name: label, depth, files: all(sub) });
+      if (!collapsed.has(key)) walk(sub, depth + 1, path + '/');
+    }
+    for (const f of [...d.files].sort((a, b) => a.path.localeCompare(b.path))) {
+      rows.push({ kind: 'file', key: side + f.path, file: f, depth });
+    }
+  };
+  walk(root, 0, '');
+  return rows;
+}
 
 export type Side = 'staged' | 'unstaged' | 'conflicted';
 
@@ -10,7 +57,14 @@ export type Side = 'staged' | 'unstaged' | 'conflicted';
 export type Run = (
   what: string,
   fn: () => Promise<unknown>,
-  opts?: { ok?: string | ((out: unknown) => string); reload?: boolean },
+  opts?: {
+    ok?: string | ((out: unknown) => string);
+    reload?: boolean;
+    /** Snapshot the index first so the toast can offer Undo (stage / unstage). */
+    undoIndex?: boolean;
+    /** Any other way to take it back. */
+    undo?: { label?: string; run: () => Promise<unknown> };
+  },
 ) => Promise<boolean>;
 
 const drafts = new Map<string, { summary: string; body: string }>();
@@ -113,6 +167,8 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
   const [amend, setAmend] = useState(false);
   const [sel, setSel] = useState<{ side: Side; paths: Set<string> }>({ side: 'unstaged', paths: new Set() });
   const anchor = useRef<string | null>(null);
+  const view = usePrefs().changesView;
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     drafts.set(repoKey, { summary, body });
@@ -141,8 +197,8 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
   const pathsOf = (files: FileChange[]) => files.flatMap((f) => (f.oldPath ? [f.path, f.oldPath] : [f.path]));
   const what = (files: FileChange[]) => (files.length === 1 ? files[0].path.split('/').pop()! : plural(files.length, 'file'));
 
-  const stage = (files: FileChange[]) => run('Stage', () => ops.stage(pathsOf(files)));
-  const unstage = (files: FileChange[]) => run('Unstage', () => ops.unstage(pathsOf(files)));
+  const stage = (files: FileChange[]) => run('Stage', () => ops.stage(pathsOf(files)), { ok: `Staged ${what(files)}`, undoIndex: true });
+  const unstage = (files: FileChange[]) => run('Unstage', () => ops.unstage(pathsOf(files)), { ok: `Unstaged ${what(files)}`, undoIndex: true });
 
   async function discard(files: FileChange[], side: Side) {
     const worktreeOnly = side === 'unstaged';
@@ -202,12 +258,13 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
     run('Stash', () => ops.stashPush({ message: r.value, paths: files ? pathsOf(files) : undefined }), { ok: 'Changes stashed' });
   }
 
-  function fileMenu(e: React.MouseEvent, side: Side, f: FileChange) {
+  function fileMenu(e: React.MouseEvent, side: Side, f: FileChange, folder?: { name: string; files: FileChange[] }) {
     e.preventDefault();
-    if (!(sel.side === side && sel.paths.has(f.path))) setSel({ side, paths: new Set([f.path]) });
-    const files = targets(side, f);
-    const one = files.length === 1;
-    const items: MenuItem[] = [{ heading: one ? f.path : `${files.length} selected files` }];
+    if (folder) setSel({ side, paths: new Set(folder.files.map((x) => x.path)) });
+    else if (!(sel.side === side && sel.paths.has(f.path))) setSel({ side, paths: new Set([f.path]) });
+    const files = folder ? folder.files : targets(side, f);
+    const one = files.length === 1 && !folder;
+    const items: MenuItem[] = [{ heading: folder ? `${folder.name}/ · ${plural(files.length, 'file')}` : one ? f.path : `${files.length} selected files` }];
     if (side === 'unstaged') {
       items.push({ label: label('Stage', files), icon: <IconPlus size={14} />, onClick: () => stage(files) });
       items.push({ label: discardLabel(files), icon: <IconTrash size={14} />, danger: true, onClick: () => discard(files, side) });
@@ -244,7 +301,7 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
   }
 
   function click(e: React.MouseEvent, side: Side, f: FileChange) {
-    const list = wc?.[side] ?? [];
+    const list = order(side);
     if (e.shiftKey && anchor.current && sel.side === side) {
       const a = list.findIndex((x) => x.path === anchor.current);
       const b = list.findIndex((x) => x.path === f.path);
@@ -289,7 +346,7 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
     }
   }
 
-  const row = (side: Side, f: FileChange) => {
+  const row = (side: Side, f: FileChange, depth?: number) => {
     const slash = f.path.lastIndexOf('/');
     const isActive = active?.side === side && active.path === f.path;
     const isSel = sel.side === side && sel.paths.has(f.path);
@@ -299,6 +356,7 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
       <li key={side + f.path}>
         <div
           className={'file-row wc-row' + (isActive ? ' active' : '') + (isSel && !isActive ? ' selected' : '')}
+          style={depth !== undefined ? { paddingLeft: 8 + depth * 14 + 18 } : undefined}
           onClick={(e) => click(e, side, f)}
           onDoubleClick={() => (side === 'unstaged' ? stage([f]) : side === 'staged' ? unstage([f]) : undefined)}
           onContextMenu={(e) => fileMenu(e, side, f)}
@@ -307,7 +365,7 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
           <FileStatus status={side === 'conflicted' ? 'conflict' : f.status} />
           <span className="fname">
             <span className="name">{f.path.slice(slash + 1)}</span>
-            {slash > 0 && <span className="dir">{f.path.slice(0, slash)}</span>}
+            {slash > 0 && depth === undefined && <span className="dir">{f.path.slice(0, slash)}</span>}
           </span>
           <span className="fstat">
             {f.additions > 0 && <span className="add">+{f.additions}</span>}
@@ -336,9 +394,68 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
     );
   };
 
+  const trees = useMemo(() => {
+    if (view !== 'tree' || !wc) return null;
+    return {
+      staged: treeRows(wc.staged, collapsed, 'staged'),
+      unstaged: treeRows(wc.unstaged, collapsed, 'unstaged'),
+      conflicted: treeRows(wc.conflicted, collapsed, 'conflicted'),
+    } as Record<Side, TreeRow[]>;
+  }, [view, wc, collapsed]);
+
+  /** Files in the order they're shown (for Shift-click ranges). */
+  function order(side: Side): FileChange[] {
+    if (trees) return trees[side].flatMap((r) => (r.kind === 'file' ? [r.file] : []));
+    return wc?.[side] ?? [];
+  }
+
+  const toggleDir = (key: string) =>
+    setCollapsed((c) => {
+      const n = new Set(c);
+      if (n.has(key)) n.delete(key);
+      else n.add(key);
+      return n;
+    });
+
+  const dirRow = (side: Side, r: Extract<TreeRow, { kind: 'dir' }>) => {
+    const open = !collapsed.has(r.key);
+    const files = r.files;
+    return (
+      <li key={r.key}>
+        <div
+          className="file-row wc-row dir-row"
+          style={{ paddingLeft: 8 + r.depth * 14 }}
+          onClick={() => toggleDir(r.key)}
+          onContextMenu={(e) => fileMenu(e, side, files[0], { name: r.name, files })}
+          title={`${r.name}/ · ${plural(files.length, 'file')}`}
+        >
+          <IconChevron size={12} className={'chev' + (open ? ' open' : '')} />
+          <IconFolder size={14} className="dir-icon" />
+          <span className="fname"><span className="name">{r.name}</span></span>
+          <span className="fstat dir-count">{files.length}</span>
+          <span className="row-btns" onClick={(e) => e.stopPropagation()}>
+            {side === 'unstaged' && (
+              <>
+                <button className="icon-btn tiny" disabled={busy} title={`Discard ${plural(files.length, 'file')} in ${r.name}…`} onClick={() => discard(files, side)}>
+                  <IconTrash size={13} />
+                </button>
+                <button className="icon-btn tiny" disabled={busy} title={`Stage ${plural(files.length, 'file')} in ${r.name}`} onClick={() => stage(files)}><IconPlus size={14} /></button>
+              </>
+            )}
+            {side === 'staged' && (
+              <button className="icon-btn tiny" disabled={busy} title={`Unstage ${plural(files.length, 'file')} in ${r.name}`} onClick={() => unstage(files)}><IconMinus size={14} /></button>
+            )}
+          </span>
+        </div>
+      </li>
+    );
+  };
+
   const list = (side: Side, files: FileChange[]) => (
-    <ul className="file-list" tabIndex={0} onKeyDown={(e) => listKeys(e, side)} aria-label={`${side} files`}>
-      {files.map((f) => row(side, f))}
+    <ul className={'file-list' + (trees ? ' tree' : '')} tabIndex={0} onKeyDown={(e) => listKeys(e, side)} aria-label={`${side} files`}>
+      {trees
+        ? trees[side].map((r) => (r.kind === 'dir' ? dirRow(side, r) : row(side, r.file, r.depth)))
+        : files.map((f) => row(side, f))}
     </ul>
   );
 
@@ -398,6 +515,14 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
           Changes
           {wc && <span className="count">{totalFiles}</span>}
         </h2>
+        <button
+          className="icon-btn small-icon"
+          onClick={() => setPrefs({ changesView: view === 'tree' ? 'list' : 'tree' })}
+          title={view === 'tree' ? 'Show as a flat list' : 'Show as a folder tree'}
+          aria-label="Toggle tree view"
+        >
+          {view === 'tree' ? <IconList size={15} /> : <IconTree size={15} />}
+        </button>
         <button className="btn small" disabled={busy || !totalFiles || !!state} onClick={() => stashFiles()} title="Put all changes aside (git stash --include-untracked)">
           <IconStash size={14} /> Stash
         </button>

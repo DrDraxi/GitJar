@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData, ResetMode, Stash, WorkingCopy } from '../types';
 import { layoutGraph } from '../lib/graph';
+import { timeAgo } from '../lib/format';
 import { AccessLight, AccessPopover, type AccessState } from './AccessDialog';
 import { mainReport } from '../lib/remoteAccess';
 import { canClone, cloneRepo, getCloneProtocol, setCloneProtocol, type CloneProtocol } from '../lib/clone';
@@ -11,12 +12,16 @@ import { DiffView, type Staging } from './DiffView';
 import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, type MenuState } from './Menu';
 import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
+import { CommandPalette, type Command } from './CommandPalette';
+import { FileInspector, type InspectTab } from './FileInspector';
+import { getPrefs, resolvedTheme, setPrefs, usePrefs } from '../lib/prefs';
 import {
   IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
-  IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp,
+  IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp, IconFile, IconKey, IconCloud, IconLaptop, IconHome,
 } from './icons';
 
-type Toast = { id: number; kind: 'ok' | 'err'; text: string };
+type Undo = { label?: string; run: () => Promise<unknown> };
+type Toast = { id: number; kind: 'ok' | 'err'; text: string; undo?: Undo };
 
 /** Access check results per repo, so switching tabs doesn't re-ask the servers. */
 const accessCache = new Map<string, AccessState & { remotes: string }>();
@@ -127,12 +132,26 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const [scrollTo, setScrollTo] = useState<{ sha: string; n: number } | null>(null);
   const cache = useRef(new Map<string, CommitDetail>());
   const searchRef = useRef<HTMLInputElement>(null);
+  const busyRef = useRef(false);
+  const prefs = usePrefs();
+  const [palette, setPalette] = useState(false);
+  const [inspect, setInspect] = useState<{ path: string; rev?: string; tab: InspectTab } | null>(null);
+  /** Open this file's diff once the selected commit's details arrive. */
+  const pendingFile = useRef<string | null>(null);
+  const [lastFetch, setLastFetch] = useState(0);
   const panes = useLayout();
 
-  const toast = useCallback((kind: Toast['kind'], text: string) => {
+  /** The newest undoable step, for the toast's Undo button and Ctrl+Z. */
+  const lastUndo = useRef<{ id: number; undo: Undo } | null>(null);
+  const toast = useCallback((kind: Toast['kind'], text: string, undo?: Undo) => {
     const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, kind, text }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'err' ? 7000 : 3500);
+    // Keep at most three on screen.
+    setToasts((t) => [...t.slice(-2), { id, kind, text, undo }]);
+    if (undo) lastUndo.current = { id, undo };
+    setTimeout(() => {
+      setToasts((t) => t.filter((x) => x.id !== id));
+      if (lastUndo.current?.id === id) lastUndo.current = null;
+    }, kind === 'err' ? 7000 : undo ? 6000 : 3500);
   }, []);
 
   const load = useCallback(
@@ -201,14 +220,25 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'f') {
         e.preventDefault();
         searchRef.current?.focus();
+      } else if (k === 'k' || (k === 'p' && e.shiftKey)) {
+        e.preventDefault();
+        setPalette((p) => !p);
+      } else if (k === 'z' && !e.shiftKey && lastUndo.current) {
+        // Not while typing: there Ctrl+Z belongs to the text field.
+        const t = e.target as HTMLElement;
+        if (t.closest('input, textarea, [contenteditable]')) return;
+        e.preventDefault();
+        runUndo(lastUndo.current);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active]);
+  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hasWip = !!data?.repo.changes && provider.kind === 'local';
 
@@ -232,10 +262,20 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     return m;
   }, [data]);
 
+  // A commit opened from blame / history: show that file's diff in it.
+  useEffect(() => {
+    const want = pendingFile.current;
+    if (!want || !detail || detail.sha !== selected) return;
+    pendingFile.current = null;
+    const f = detail.files.find((x) => x.path === want || x.oldPath === want);
+    if (f) setOpenFile(f);
+  }, [detail, selected]);
+
   // Load details for the selected commit.
   useEffect(() => {
     if (!selected) return;
     setOpenFile(null);
+    setInspect(null);
     setOpenWip(null);
     setDetailError(null);
     if (selected === WIP_SHA) {
@@ -283,10 +323,17 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const run: Run = useCallback(
     async (what, fn, opts = {}) => {
       setBusy(what);
+      busyRef.current = true;
       try {
+        // Stage / unstage: remember the index so Undo puts it back exactly.
+        const tree = opts.undoIndex && provider.local ? await provider.local.indexSnapshot().catch(() => null) : null;
         const out = await fn();
         const okText = typeof opts.ok === 'function' ? opts.ok(out) : opts.ok;
-        if (okText) toast('ok', okText);
+        const local = provider.local;
+        const undo: Undo | undefined = tree && local
+          ? { run: () => local.indexRestore(tree) }
+          : opts.undo;
+        if (okText) toast('ok', okText, undo);
         if (opts.reload !== false) await load(true);
         return true;
       } catch (e: any) {
@@ -299,10 +346,26 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         return false;
       } finally {
         setBusy(null);
+        busyRef.current = false;
       }
     },
-    [load, toast],
+    [load, toast, provider],
   );
+
+  async function runUndo(t: { id: number; undo: Undo }) {
+    setToasts((ts) => ts.filter((x) => x.id !== t.id));
+    if (lastUndo.current?.id === t.id) lastUndo.current = null;
+    setBusy('undo');
+    try {
+      await t.undo.run();
+      toast('ok', 'Undone');
+    } catch (e: any) {
+      toast('err', `Couldn’t undo: ${e.message || e}`);
+    } finally {
+      setBusy(null);
+      await load(true);
+    }
+  }
 
   const openMenu = useCallback((e: React.MouseEvent, items: MenuItem[]) => {
     e.preventDefault();
@@ -311,6 +374,13 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   }, []);
 
   const headName = data?.repo.head?.branch ?? 'HEAD';
+  /** Undo for a detached checkout: back to the branch (or commit) we were on. */
+  const backToHead = (): Undo | undefined => {
+    const h = data?.repo.head;
+    if (!ops || !h) return undefined;
+    if (h.branch && provider.checkout) return { run: () => provider.checkout!({ kind: 'local', name: h.branch!, sha: h.sha ?? '' }) };
+    return h.sha ? { run: () => ops.checkoutCommit(h.sha!) } : undefined;
+  };
   const opBusy = !!wc?.state;
 
   async function newBranch(at: string, atLabel: string) {
@@ -376,7 +446,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     const isHead = !!r.isHead;
     const items: MenuItem[] = [{ heading: name }];
     if (!isHead && r.kind !== 'tag') items.push({ label: `Check out ${shortName(r)}`, icon: <IconBranch size={14} />, onClick: () => checkout(r), disabled: !!busy });
-    if (r.kind === 'tag') items.push({ label: 'Check out (detached)', icon: <IconBranch size={14} />, onClick: () => run('Checkout', () => ops.checkoutCommit(r.sha), { ok: `Checked out ${name}` }) });
+    if (r.kind === 'tag') items.push({ label: 'Check out (detached)', icon: <IconBranch size={14} />, onClick: () => run('Checkout', () => ops.checkoutCommit(r.sha), { ok: `Checked out ${name}`, undo: backToHead() }) });
     if (!isHead) {
       items.push({ separator: true });
       items.push({ label: `Merge ${name} into ${headName}`, icon: <IconMerge size={14} />, onClick: () => merge(name, name), disabled: opBusy });
@@ -430,7 +500,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             if (r) run('Stash', () => ops.stashPush({ message: r.value }), { ok: 'Changes stashed' });
           },
         },
-        { label: 'Stage all', icon: <IconPlus size={14} />, onClick: () => run('Stage', () => ops.stage()) },
+        { label: 'Stage all', icon: <IconPlus size={14} />, onClick: () => run('Stage', () => ops.stage(), { ok: 'Staged everything', undoIndex: true }) },
         {
           label: 'Discard all changes…',
           icon: <IconTrash size={14} />,
@@ -491,7 +561,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     items.push({ separator: true });
     items.push({ label: 'Create branch here…', icon: <IconPlus size={14} />, onClick: () => newBranch(c.sha, short) });
     items.push({ label: 'Create tag here…', icon: <IconTag size={14} />, onClick: () => newTag(c.sha, short) });
-    if (!isHead) items.push({ label: 'Check out this commit (detached)', icon: <IconBranch size={14} />, onClick: () => run('Checkout', () => ops.checkoutCommit(c.sha), { ok: `Checked out ${short}` }) });
+    if (!isHead) items.push({ label: 'Check out this commit (detached)', icon: <IconBranch size={14} />, onClick: () => run('Checkout', () => ops.checkoutCommit(c.sha), { ok: `Checked out ${short}`, undo: backToHead() }) });
     items.push({ label: 'Copy commit id', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(c.sha) });
     openMenu(e, items);
   }
@@ -541,13 +611,14 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               const ok = await confirm({ title: `Discard ${what}?`, body: 'Those changes are thrown away. This can’t be undone.', confirm: 'Discard', danger: true });
               if (!ok) return;
             }
-            run(mode, () => ops.applyPatch(patch, { cached: mode !== 'discard', reverse: mode !== 'stage' }));
+            run(mode, () => ops.applyPatch(patch, { cached: mode !== 'discard', reverse: mode !== 'stage' }), mode === 'discard' ? {} : { ok: `${mode === 'stage' ? 'Staged' : 'Unstaged'} ${what}`, undoIndex: true });
           },
           onFile: async (action) => {
             const f = wipFile.file;
             const paths = f.oldPath ? [f.path, f.oldPath] : [f.path];
-            if (action === 'stage') run('Stage', () => ops.stage(paths));
-            else if (action === 'unstage') run('Unstage', () => ops.unstage(paths));
+            const name = f.path.split('/').pop();
+            if (action === 'stage') run('Stage', () => ops.stage(paths), { ok: `Staged ${name}`, undoIndex: true });
+            else if (action === 'unstage') run('Unstage', () => ops.unstage(paths), { ok: `Unstaged ${name}`, undoIndex: true });
             else {
               const untracked = f.status === 'untracked';
               const ok = await confirm({
@@ -602,6 +673,39 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       window.removeEventListener('focus', onFocus);
     };
   }, [provider, remotesKey, active, recheckAccess]);
+  useEffect(() => {
+    busyRef.current = !!busy;
+  }, [busy]);
+
+  // Background fetch: keeps ahead / behind counts and remote branches current
+  // without a click. Quiet (no login prompts), skipped while something runs.
+  const lastFetchRef = useRef(0);
+  useEffect(() => {
+    if (!ops || !remotesKey || !active || !prefs.autoFetch) return;
+    const every = prefs.autoFetch * 60_000;
+    const tick = async () => {
+      if (busyRef.current || document.hidden || Date.now() - lastFetchRef.current < every) return;
+      lastFetchRef.current = Date.now();
+      try {
+        await ops.fetchQuiet();
+        setLastFetch(Date.now());
+        if (!busyRef.current) await load(true);
+      } catch {
+        /* the access light tells sign-in problems; nothing to shout about here */
+      }
+    };
+    // First one shortly after opening, then on a timer and when the window comes back.
+    if (!lastFetchRef.current) lastFetchRef.current = Date.now() - every + 8000;
+    const id = setInterval(tick, 15_000);
+    const t = setTimeout(tick, 8500);
+    window.addEventListener('focus', tick);
+    return () => {
+      clearInterval(id);
+      clearTimeout(t);
+      window.removeEventListener('focus', tick);
+    };
+  }, [ops, remotesKey, active, prefs.autoFetch, load]);
+
   const headRef = data?.repo.refs.find((r) => r.kind === 'local' && r.isHead);
   const mainAccess = accessState.reports ? mainReport(accessState.reports, headRef?.upstream) : undefined;
 
@@ -610,6 +714,10 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     setBusy(name);
     try {
       const { output, via } = await provider.action(name);
+      if (name !== 'submodule-update') {
+        lastFetchRef.current = Date.now();
+        setLastFetch(Date.now());
+      }
       const done = name === 'submodule-update' ? 'Submodules updated' : `${name[0].toUpperCase() + name.slice(1)} complete`;
       const last = output.trim().split('\n').slice(-1)[0] || done;
       toast('ok', via ? `${last} · using ${via}` : last);
@@ -632,9 +740,18 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   async function checkout(ref: Ref) {
     if (!provider.checkout) return;
     setBusy('checkout');
+    // Where we were, to go back with Undo.
+    const before = data?.repo.head;
+    const back: Undo | undefined = !ops || !before
+      ? undefined
+      : before.branch
+        ? { run: () => provider.checkout!({ kind: 'local', name: before.branch!, sha: before.sha ?? '' }) }
+        : before.sha
+          ? { run: () => ops.checkoutCommit(before.sha!) }
+          : undefined;
     try {
       await provider.checkout(ref);
-      toast('ok', `Checked out ${ref.kind === 'remote' ? ref.name.split('/').slice(1).join('/') : ref.name}`);
+      toast('ok', `Checked out ${ref.kind === 'remote' ? ref.name.split('/').slice(1).join('/') : ref.name}`, back);
       await load(true);
     } catch (e: any) {
       toast('err', e.message);
@@ -683,6 +800,86 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     }
   }
 
+  // ---------- command palette ----------
+  function stashAll() {
+    if (!ops) return;
+    prompt({ title: 'Stash all changes', label: 'Message (optional)', optional: true, confirm: 'Stash' }).then(
+      (r) => r && run('Stash', () => ops.stashPush({ message: r.value }), { ok: 'Changes stashed' }),
+    );
+  }
+
+  const commands = useMemo((): Command[] => {
+    if (!data) return [];
+    const list: Command[] = [];
+    const add = (group: string, id: string, label: string, run: () => void, extra: Partial<Command> = {}) =>
+      list.push({ group, id: group + id, label, run, ...extra });
+    const A = 'Actions';
+    if (provider.action) {
+      add(A, 'fetch', 'Fetch', () => runAction('fetch'), { icon: <IconFetch size={14} />, keywords: 'git fetch remote update' });
+      add(A, 'pull', 'Pull', () => runAction('pull'), { icon: <IconDown size={14} />, hint: headRef?.behind ? `${headRef.behind} new` : undefined });
+      add(A, 'push', 'Push', () => runAction('push'), { icon: <IconUp size={14} />, hint: headRef?.ahead ? `${headRef.ahead} to push` : undefined });
+    }
+    if (ops && data.repo.changes) {
+      add(A, 'wip', 'Show uncommitted changes', () => setSelected(WIP_SHA), { icon: <IconPencil size={14} />, keywords: 'commit stage working' });
+      add(A, 'stage', 'Stage all changes', () => run('Stage', () => ops.stage(), { ok: 'Staged everything', undoIndex: true }), { icon: <IconPlus size={14} /> });
+      add(A, 'stash', 'Stash all changes…', stashAll, { icon: <IconStash size={14} /> });
+    }
+    if (ops) {
+      add(A, 'branch', 'Create branch…', () => newBranch(data.repo.head?.sha ?? 'HEAD', headName), { icon: <IconBranch size={14} />, keywords: 'new' });
+    }
+    if (provider.checkAccess && remotesKey) add(A, 'access', 'Check pull and push access', () => setAccess({}), { icon: <IconKey size={14} /> });
+    add(A, 'reload', 'Reload', () => load(true), { icon: <IconRefresh size={14} />, keywords: 'refresh' });
+    const web = data.repo.webUrl;
+    if (web) add(A, 'web', 'Open on the web', () => window.open(web, '_blank'), { icon: <IconExternal size={14} /> });
+    add(A, 'home', 'Start screen', () => (location.hash = '#/'), { icon: <IconHome size={14} />, keywords: 'home new tab' });
+    const P = 'Settings';
+    const light = resolvedTheme() === 'light';
+    add(P, 'theme', light ? 'Switch to dark theme' : 'Switch to light theme', () => setPrefs({ theme: light ? 'dark' : 'light' }), { keywords: 'theme colour color appearance' });
+    add(P, 'density', getPrefs().density === 'compact' ? 'Use comfortable layout' : 'Use compact layout', () => setPrefs({ density: getPrefs().density === 'compact' ? 'comfortable' : 'compact' }), { keywords: 'density dense rows' });
+    if (ops) {
+      add(P, 'tree', getPrefs().changesView === 'tree' ? 'Show changes as a flat list' : 'Show changes as a folder tree', () => setPrefs({ changesView: getPrefs().changesView === 'tree' ? 'list' : 'tree' }));
+      add(P, 'autofetch', prefs.autoFetch ? 'Turn off background fetch' : 'Turn on background fetch (every 5 min)', () => setPrefs({ autoFetch: prefs.autoFetch ? 0 : 5 }), { keywords: 'auto fetch' });
+    }
+    // Branches: check out; the current one just scrolls into view.
+    const B = 'Branches';
+    for (const r of data.repo.refs) {
+      if (r.kind === 'tag') continue;
+      const name = r.kind === 'remote' ? r.name : r.name;
+      if (r.isHead) add(B, r.name, `${r.name}`, () => jump(r.sha), { icon: <IconCheck size={14} />, hint: 'current' });
+      else if (provider.checkout) add(B, r.kind + r.name, `Check out ${name}`, () => checkout(r), { icon: r.kind === 'remote' ? <IconCloud size={14} /> : <IconLaptop size={14} />, keywords: name });
+      else add(B, r.kind + r.name, name, () => jump(r.sha), { icon: <IconBranch size={14} /> });
+    }
+    // Changed files open their diff.
+    if (wc && ops) {
+      const seen = new Set<string>();
+      for (const side of ['conflicted', 'unstaged', 'staged'] as Side[]) {
+        for (const f of wc[side]) {
+          if (seen.has(f.path)) continue;
+          seen.add(f.path);
+          add('Changed files', f.path, f.path, () => {
+            setSelected(WIP_SHA);
+            setOpenWip({ side, path: f.path });
+          }, { icon: <IconFile size={14} />, hint: side });
+        }
+      }
+    }
+    return list;
+  }, [data, wc, provider, ops, prefs, remotesKey, headRef]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Every tracked file: opens its blame / history.
+  const loadFileCommands = useCallback(async (): Promise<Command[]> => {
+    if (!ops) return [];
+    const files = await ops.listFiles();
+    return files.slice(0, 50_000).map((f) => ({
+      group: 'Files',
+      id: 'file' + f,
+      label: f,
+      icon: <IconFile size={14} />,
+      hint: 'blame · history',
+      run: () => setInspect({ path: f, tab: 'blame' }),
+    }));
+  }, [ops]);
+
   const repo = data?.repo;
   const KindIcon = { local: IconFolder, github: IconHub, gitlab: IconLab, gitea: IconTea }[provider.kind];
   const headLabel = repo?.head?.branch ?? (repo?.head?.sha ? `detached @ ${repo.head.sha.slice(0, 7)}` : '');
@@ -714,7 +911,8 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         <div className="actions">
           {provider.action && (
             <>
-              <button className="btn" disabled={!!busy} onClick={() => runAction('fetch')} title="git fetch --all --prune">
+              <button className="btn" disabled={!!busy} onClick={() => runAction('fetch')}
+                title={'git fetch --all --prune' + (lastFetch ? `\nLast fetched ${timeAgo(lastFetch)}` : '') + (prefs.autoFetch && ops ? `\nFetches by itself every ${prefs.autoFetch} min` : '')}>
                 <IconFetch size={15} className={busy === 'fetch' ? 'spin-soft' : ''} /> Fetch
               </button>
               <button
@@ -802,6 +1000,21 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             onStashMenu={ops ? stashMenu : undefined}
           />
           <main className="center">
+            {inspect && ops && (
+              <FileInspector
+                ops={ops}
+                path={inspect.path}
+                rev={inspect.rev}
+                tab={inspect.tab}
+                setTab={(tab) => setInspect({ ...inspect, tab })}
+                onClose={() => setInspect(null)}
+                active={active && !palette}
+                onOpenCommit={(sha) => {
+                  pendingFile.current = inspect.path;
+                  jump(sha);
+                }}
+              />
+            )}
             {commits.length ? (
               <CommitList
                 commits={commits}
@@ -823,19 +1036,21 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               <DiffView
                 file={wipFile.file}
                 provider={provider}
-                active={active}
+                active={active && !inspect && !palette}
                 onClose={() => setOpenWip(null)}
                 context={wipFile.side}
                 staging={staging}
+                onInspect={ops && wipFile.file.status !== 'untracked' && wipFile.file.status !== 'added' ? (tab) => setInspect({ path: wipFile.file.path, tab }) : undefined}
               />
             ) : (
               openFile && (
                 <DiffView
                   file={openFile}
                   provider={provider}
-                  active={active}
+                  active={active && !inspect && !palette}
                   onClose={() => setOpenFile(null)}
                   context={sel ? sel.sha.slice(0, 7) : selected ? selected.slice(0, 7) : ''}
+                  onInspect={ops && openFile.status !== 'deleted' && !openFile.submodule && selected ? (tab) => setInspect({ path: openFile.path, rev: selected, tab }) : undefined}
                 />
               )
             )}
@@ -867,9 +1082,17 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       )}
 
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+      {palette && active && <CommandPalette commands={commands} loadMore={ops ? loadFileCommands : undefined} onClose={() => setPalette(false)} />}
       <div className="toasts">
         {toasts.map((t) => (
-          <div key={t.id} className={'toast ' + t.kind}>{t.text}</div>
+          <div key={t.id} className={'toast ' + t.kind}>
+            <span>{t.text}</span>
+            {t.undo && (
+              <button className="toast-undo" disabled={!!busy} onClick={() => runUndo({ id: t.id, undo: t.undo! })} title="Ctrl+Z">
+                <IconUndo size={13} /> {t.undo.label ?? 'Undo'}
+              </button>
+            )}
+          </div>
         ))}
       </div>
     </div>

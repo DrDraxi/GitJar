@@ -163,6 +163,17 @@ export interface LocalOps {
   createTag(name: string, at: string): Promise<void>;
   /** Open a repo file in its default app, or show it in the file manager. */
   openFile(path: string, reveal: boolean): Promise<void>;
+  /** The index as a tree id, to undo a stage / unstage exactly. */
+  indexSnapshot(): Promise<string>;
+  indexRestore(tree: string): Promise<void>;
+  /** Who last changed each line, at a commit or (no rev) as it is on disk. */
+  blame(file: string, rev?: string): Promise<import('./lib/blame').BlameLine[]>;
+  /** Commits that touched a file, newest first (follows renames). */
+  fileHistory(file: string): Promise<Commit[]>;
+  /** Every tracked file. */
+  listFiles(): Promise<string[]>;
+  /** A fetch that never shows a login prompt (background refresh). */
+  fetchQuiet(): Promise<void>;
 }
 
 export interface Provider {

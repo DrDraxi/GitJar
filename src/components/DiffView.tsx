@@ -83,8 +83,10 @@ export interface Staging {
   onFile: (action: 'stage' | 'unstage' | 'discard') => void;
 }
 
-export function DiffView({ file, onClose, context, provider, active = true, staging }: {
+export function DiffView({ file, onClose, context, provider, active = true, staging, onInspect }: {
   file: FileChange; onClose: () => void; context: string; provider?: Provider; active?: boolean; staging?: Staging;
+  /** Local repos: open blame / history for this file. */
+  onInspect?: (tab: 'blame' | 'history') => void;
 }) {
   const lines = useMemo(() => (file.patch ? parsePatch(file.patch) : []), [file]);
   const [limit, setLimit] = useState(PAGE);
@@ -187,6 +189,12 @@ export function DiffView({ file, onClose, context, provider, active = true, stag
                   <IconMinus size={13} /> Unstage file
                 </button>
               ))}
+          </div>
+        )}
+        {onInspect && (
+          <div className="seg small">
+            <button onClick={() => onInspect('blame')} title="Who last changed each line">Blame</button>
+            <button onClick={() => onInspect('history')} title="Every commit that changed this file">History</button>
           </div>
         )}
         <button className="icon-btn" onClick={onClose} title="Close (Esc)"><IconClose /></button>

@@ -560,7 +560,7 @@ fn run_cmd(mut cmd: Command) -> Result<String> {
 /// token on push, an account that can't see the repo) the next is tried, and
 /// last of all the computer's own git login (credential manager, SSH keys).
 /// Nothing is written to the repo's config.
-pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth], quiet: bool) -> Result<RemoteOutput> {
     let remotes: Vec<(String, &[String])> = remotes
         .iter()
         .filter(|r| https_origin(r.url.trim()).is_some() && !r.url.chars().any(|c| c.is_control() || c.is_whitespace()))
@@ -576,6 +576,9 @@ pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth]) -> Result<
             remotes.iter().filter_map(|(u, a)| a.get(i).map(|h| (u.as_str(), h.as_str()))).collect();
         let mut cmd = git(root, args);
         auth_env(&mut cmd, &pairs);
+        if quiet {
+            no_prompts(root, &mut cmd);
+        }
         match run_cmd(cmd) {
             Ok(output) => return Ok(RemoteOutput { output, used: Some(i) }),
             Err(e) if is_auth_error(&e.message) => {
@@ -584,7 +587,11 @@ pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth]) -> Result<
             Err(e) => return Err(e),
         }
     }
-    match run(root, args) {
+    let mut cmd = git(root, args);
+    if quiet {
+        no_prompts(root, &mut cmd);
+    }
+    match run_cmd(cmd) {
         Ok(output) => Ok(RemoteOutput { output, used: None }),
         // Both failed on credentials: the connection's answer says more
         // ("Permission to a/b denied to you") than a missing git login.
@@ -695,13 +702,17 @@ pub fn remote_set_url(root: &Path, name: &str, url: &str) -> Result<String> {
 }
 
 pub fn fetch_all(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
-    run_remote(root, &["fetch", "--all", "--prune"], remotes)
+    run_remote(root, &["fetch", "--all", "--prune"], remotes, false)
+}
+/// A background fetch: never shows a login window or prompt.
+pub fn fetch_quiet(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    run_remote(root, &["fetch", "--all", "--prune", "--quiet"], remotes, true)
 }
 pub fn pull(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
-    run_remote(root, &["pull", "--ff-only"], remotes)
+    run_remote(root, &["pull", "--ff-only"], remotes, false)
 }
 pub fn push(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
-    run_remote(root, &["push"], remotes)
+    run_remote(root, &["push"], remotes, false)
 }
 
 /// `git submodule update --init --recursive`: check out the commits the
