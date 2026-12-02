@@ -3,6 +3,7 @@
 
 use crate::git::{self, ApiError, Result};
 use crate::workspace;
+use crate::worktree as wt;
 use serde_json::{json, Value};
 
 fn s<'a>(args: &'a Value, name: &str) -> Result<&'a str> {
@@ -11,6 +12,21 @@ fn s<'a>(args: &'a Value, name: &str) -> Result<&'a str> {
 
 fn opt<'a>(args: &'a Value, name: &str) -> &'a str {
     args.get(name).and_then(Value::as_str).unwrap_or("")
+}
+
+fn paths(args: &Value) -> Vec<String> {
+    args.get("paths")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+fn flag(args: &Value, name: &str) -> bool {
+    args.get(name).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn out(r: Result<String>) -> Result<Value> {
+    Ok(json!({ "output": r? }))
 }
 
 fn to_json<T: serde::Serialize>(v: T) -> Result<Value> {
@@ -24,7 +40,32 @@ pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
         "repo" => to_json(git::get_repo(&repo()?)?),
         "log" => to_json(git::get_log(&repo()?, args.get("limit").and_then(Value::as_u64))?),
         "commit" => to_json(git::get_commit(&repo()?, s(args, "sha")?)?),
-        "wip" => to_json(git::get_working_changes(&repo()?)?),
+        "wip" => to_json(wt::working_copy(&repo()?)?),
+        "stage" => out(wt::stage(&repo()?, &paths(args))),
+        "unstage" => out(wt::unstage(&repo()?, &paths(args))),
+        "discard" => out(wt::discard(&repo()?, &paths(args), flag(args, "worktreeOnly"))),
+        "apply-patch" => out(wt::apply_patch(&repo()?, s(args, "patch")?, flag(args, "cached"), flag(args, "reverse"))),
+        "commit-changes" => out(wt::commit(&repo()?, opt(args, "message"), flag(args, "amend"))),
+        "last-message" => Ok(json!({ "message": wt::last_message(&repo()?) })),
+        "resolve" => out(wt::resolve(&repo()?, &paths(args), s(args, "how")?)),
+        "open-file" => out(wt::open_file(&repo()?, s(args, "file")?, flag(args, "reveal"))),
+        "ignore" => out(wt::ignore(&repo()?, s(args, "file")?)),
+        "stash/list" => to_json(wt::stash_list(&repo()?)),
+        "stash/push" => out(wt::stash_push(&repo()?, opt(args, "message"), &paths(args), flag(args, "keepIndex"))),
+        "stash/apply" => out(wt::stash_do(&repo()?, "apply", s(args, "name")?)),
+        "stash/pop" => out(wt::stash_do(&repo()?, "pop", s(args, "name")?)),
+        "stash/drop" => out(wt::stash_do(&repo()?, "drop", s(args, "name")?)),
+        "merge" => out(wt::merge(&repo()?, s(args, "rev")?, flag(args, "noFf"))),
+        "rebase" => out(wt::rebase(&repo()?, s(args, "onto")?)),
+        "cherry-pick" => out(wt::cherry_pick(&repo()?, s(args, "sha")?)),
+        "revert" => out(wt::revert(&repo()?, s(args, "sha")?)),
+        "op" => out(wt::op(&repo()?, s(args, "action")?)),
+        "reset" => out(wt::reset(&repo()?, s(args, "sha")?, s(args, "mode")?)),
+        "checkout-commit" => out(wt::checkout_detached(&repo()?, s(args, "sha")?)),
+        "branch/create" => out(wt::branch_create(&repo()?, s(args, "name")?, opt(args, "at"), flag(args, "checkout"))),
+        "branch/delete" => out(wt::branch_delete(&repo()?, s(args, "name")?, flag(args, "force"))),
+        "branch/rename" => out(wt::branch_rename(&repo()?, s(args, "from")?, s(args, "to")?)),
+        "tag/create" => out(wt::tag_create(&repo()?, s(args, "name")?, s(args, "at")?)),
         "checkout" => Ok(json!({ "output": git::checkout(&repo()?, s(args, "ref")?, opt(args, "kind"))? })),
         "fetch" => Ok(json!({ "output": git::fetch_all(&repo()?)? })),
         "pull" => Ok(json!({ "output": git::pull(&repo()?)? })),

@@ -1,24 +1,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
+import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData, ResetMode, Stash, WorkingCopy } from '../types';
 import { layoutGraph } from '../lib/graph';
 import { canClone, cloneRepo } from '../lib/clone';
 import { routeFor } from './routes';
 import { CommitList, WIP_SHA } from './CommitList';
-import { DetailPanel, WipPanel } from './DetailPanel';
-import { DiffView } from './DiffView';
+import { DetailPanel } from './DetailPanel';
+import { DiffView, type Staging } from './DiffView';
+import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, type MenuState } from './Menu';
+import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
 import {
-  IconBranch, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconRefresh, IconTea, IconSearch, IconUp,
+  IconBranch, IconCherry, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
+  IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp,
 } from './icons';
 
 type Toast = { id: number; kind: 'ok' | 'err'; text: string };
 
-export function RepoView({ provider, active, onLoaded }: {
+type Props = {
   provider: Provider;
   /** False while this repo's tab is in the background. */
   active: boolean;
   onLoaded: (data: RepoData) => void;
-}) {
+};
+
+export function RepoView(props: Props) {
+  return (
+    <DialogHost>
+      <RepoViewInner {...props} />
+    </DialogHost>
+  );
+}
+
+const shortName = (r: Ref) => (r.kind === 'remote' ? r.name.split('/').slice(1).join('/') : r.name);
+
+function RepoViewInner({ provider, active, onLoaded }: Props) {
   const onLoadedRef = useRef(onLoaded);
   onLoadedRef.current = onLoaded;
   const [data, setData] = useState<RepoData | null>(null);
@@ -28,8 +43,15 @@ export function RepoView({ provider, active, onLoaded }: {
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [wipFiles, setWipFiles] = useState<FileChange[] | null>(null);
+  const [wc, setWc] = useState<WorkingCopy | null>(null);
+  const [wcError, setWcError] = useState<string | null>(null);
+  const [stashes, setStashes] = useState<Stash[]>([]);
   const [openFile, setOpenFile] = useState<FileChange | null>(null);
+  /** A working-copy file shown in the diff view (follows the latest status). */
+  const [openWip, setOpenWip] = useState<{ side: Side; path: string } | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const { confirm, prompt } = useDialogs();
+  const ops = provider.local;
   const [query, setQuery] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -49,15 +71,32 @@ export function RepoView({ provider, active, onLoaded }: {
       setLoading(true);
       setError(null);
       try {
-        const d = await provider.load();
+        const local = provider.local;
+        const [d, w, st] = await Promise.all([
+          provider.load(),
+          local?.workingCopy().then(
+            (x) => (setWcError(null), x),
+            (e) => (setWcError(e.message), null),
+          ),
+          local?.stashes().catch(() => [] as Stash[]),
+        ]);
         setData(d);
+        if (local) {
+          setWc(w ?? null);
+          setStashes(st ?? []);
+        }
         onLoadedRef.current(d);
-        if (!keepSelection) setSelected(d.repo.changes ? WIP_SHA : d.repo.head?.sha ?? d.commits[0]?.sha ?? null);
+        const fallback = d.repo.head?.sha ?? d.commits[0]?.sha ?? null;
+        if (!keepSelection) setSelected(d.repo.changes ? WIP_SHA : fallback);
+        // The uncommitted row went away (committed, stashed, discarded).
+        else if (!d.repo.changes) setSelected((s) => (s === WIP_SHA ? fallback : s));
+        return w ?? null;
       } catch (e: any) {
         setError(e.message || String(e));
       } finally {
         setLoading(false);
       }
+      return null;
     },
     [provider],
   );
@@ -67,6 +106,8 @@ export function RepoView({ provider, active, onLoaded }: {
     setData(null);
     setDetail(null);
     setOpenFile(null);
+    setOpenWip(null);
+    setWc(null);
     load();
   }, [load]);
 
@@ -126,15 +167,11 @@ export function RepoView({ provider, active, onLoaded }: {
   useEffect(() => {
     if (!selected) return;
     setOpenFile(null);
+    setOpenWip(null);
     setDetailError(null);
     if (selected === WIP_SHA) {
       setDetail(null);
-      setDetailLoading(true);
-      provider
-        .getWorkingChanges?.()
-        .then(setWipFiles)
-        .catch((e) => setDetailError(e.message))
-        .finally(() => setDetailLoading(false));
+      setDetailLoading(false);
       return;
     }
     const hit = cache.current.get(selected);
@@ -172,6 +209,289 @@ export function RepoView({ provider, active, onLoaded }: {
     },
     [layout, toast],
   );
+
+  /** Run a local git operation: busy state, a toast, and a reload. */
+  const run: Run = useCallback(
+    async (what, fn, opts = {}) => {
+      setBusy(what);
+      try {
+        const out = await fn();
+        const okText = typeof opts.ok === 'function' ? opts.ok(out) : opts.ok;
+        if (okText) toast('ok', okText);
+        if (opts.reload !== false) await load(true);
+        return true;
+      } catch (e: any) {
+        const after = opts.reload !== false ? await load(true) : null;
+        if (after?.state && after.conflicted.length) {
+          // merge / rebase / cherry-pick stopped on conflicts: show where to fix them.
+          toast('err', `${opTitle(after.state)} stopped with conflicts in ${after.conflicted.length} file${after.conflicted.length === 1 ? '' : 's'}. Resolve them under Uncommitted changes, then continue.`);
+          setSelected(WIP_SHA);
+        } else toast('err', e.message || String(e));
+        return false;
+      } finally {
+        setBusy(null);
+      }
+    },
+    [load, toast],
+  );
+
+  const openMenu = useCallback((e: React.MouseEvent, items: MenuItem[]) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, items });
+  }, []);
+
+  const headName = data?.repo.head?.branch ?? 'HEAD';
+  const opBusy = !!wc?.state;
+
+  async function newBranch(at: string, atLabel: string) {
+    if (!ops) return;
+    const r = await prompt({
+      title: 'Create branch',
+      body: <>New branch at <code>{atLabel}</code></>,
+      label: 'Name',
+      placeholder: 'feature/my-change',
+      validate: refNameProblem,
+      checkbox: { label: 'Check it out', initial: true },
+      confirm: 'Create branch',
+    });
+    if (!r) return;
+    run('Branch', () => ops.createBranch(r.value, at, r.checked), { ok: r.checked ? `Switched to new branch ${r.value}` : `Created ${r.value}` });
+  }
+
+  async function newTag(at: string, atLabel: string) {
+    if (!ops) return;
+    const r = await prompt({ title: 'Create tag', body: <>New tag at <code>{atLabel}</code></>, label: 'Name', placeholder: 'v1.2.0', validate: refNameProblem, confirm: 'Create tag' });
+    if (!r) return;
+    run('Tag', () => ops.createTag(r.value, at), { ok: `Tagged ${r.value}` });
+  }
+
+  function merge(rev: string, label: string) {
+    if (!ops) return;
+    run('Merge', () => ops.merge(rev), { ok: (o) => (/Already up to date/i.test(String(o)) ? 'Already up to date' : `Merged ${label} into ${headName}`) });
+  }
+
+  async function rebase(onto: string, label: string) {
+    if (!ops) return;
+    const ok = await confirm({
+      title: `Rebase ${headName} onto ${label}?`,
+      body: (
+        <>
+          Your commits on <b>{headName}</b> that aren't in <b>{label}</b> are replayed on top of it, one by one. This rewrites them, so
+          if <b>{headName}</b> is already pushed you'll need to force-push. If a commit conflicts, you can fix it, skip it or abort.
+        </>
+      ),
+      confirm: 'Rebase',
+    });
+    if (ok) run('Rebase', () => ops.rebase(onto), { ok: `Rebased ${headName} onto ${label}` });
+  }
+
+  async function reset(c: Commit, mode: ResetMode) {
+    if (!ops) return;
+    const short = c.sha.slice(0, 7);
+    if (mode === 'hard') {
+      const ok = await confirm({
+        title: `Hard reset ${headName} to ${short}?`,
+        body: `${headName} moves to "${c.subject}", and every uncommitted change is thrown away. Commits after it are no longer on the branch. This can’t be undone from here.`,
+        confirm: 'Reset and discard',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    run('Reset', () => ops.reset(c.sha, mode), { ok: `${headName} reset to ${short}` });
+  }
+
+  function refMenu(e: React.MouseEvent, r: Ref) {
+    if (!ops || !data) return;
+    const name = r.name;
+    const isHead = !!r.isHead;
+    const items: MenuItem[] = [{ heading: name }];
+    if (!isHead && r.kind !== 'tag') items.push({ label: `Check out ${shortName(r)}`, icon: <IconBranch size={14} />, onClick: () => checkout(r), disabled: !!busy });
+    if (r.kind === 'tag') items.push({ label: 'Check out (detached)', icon: <IconBranch size={14} />, onClick: () => run('Checkout', () => ops.checkoutCommit(r.sha), { ok: `Checked out ${name}` }) });
+    if (!isHead) {
+      items.push({ separator: true });
+      items.push({ label: `Merge ${name} into ${headName}`, icon: <IconMerge size={14} />, onClick: () => merge(name, name), disabled: opBusy });
+      items.push({ label: `Rebase ${headName} onto ${name}…`, icon: <IconRebase size={14} />, onClick: () => rebase(name, name), disabled: opBusy || !data.repo.head?.branch });
+    }
+    items.push({ separator: true });
+    items.push({ label: 'Create branch here…', icon: <IconPlus size={14} />, onClick: () => newBranch(r.sha, name) });
+    if (r.kind === 'local') {
+      items.push({
+        label: 'Rename…',
+        icon: <IconPencil size={14} />,
+        onClick: async () => {
+          const v = await prompt({ title: `Rename ${name}`, label: 'New name', initial: name, validate: refNameProblem, confirm: 'Rename' });
+          if (v && v.value !== name) run('Rename', () => ops.renameBranch(name, v.value), { ok: `Renamed to ${v.value}` });
+        },
+      });
+      if (!isHead) {
+        items.push({
+          label: 'Delete…',
+          icon: <IconTrash size={14} />,
+          danger: true,
+          onClick: async () => {
+            const v = await confirm({
+              title: `Delete branch ${name}?`,
+              body: r.upstream ? `Only the local branch is deleted; ${r.upstream} stays on the remote.` : 'This branch has no remote copy.',
+              checkbox: { label: 'Delete even if it has commits not merged anywhere', hint: 'git branch -D' },
+              confirm: 'Delete',
+              danger: true,
+            });
+            if (v) run('Delete', () => ops.deleteBranch(name, v.checked), { ok: `Deleted ${name}` });
+          },
+        });
+      }
+    }
+    items.push({ separator: true });
+    items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(name) });
+    openMenu(e, items);
+  }
+
+  function commitMenu(e: React.MouseEvent, c: Commit) {
+    if (!ops || !data) return;
+    if (c.sha === WIP_SHA) {
+      openMenu(e, [
+        { heading: 'Uncommitted changes' },
+        {
+          label: 'Stash all changes…',
+          icon: <IconStash size={14} />,
+          disabled: opBusy,
+          onClick: async () => {
+            const r = await prompt({ title: 'Stash all changes', label: 'Message (optional)', optional: true, confirm: 'Stash' });
+            if (r) run('Stash', () => ops.stashPush({ message: r.value }), { ok: 'Changes stashed' });
+          },
+        },
+        { label: 'Stage all', icon: <IconPlus size={14} />, onClick: () => run('Stage', () => ops.stage()) },
+        {
+          label: 'Discard all changes…',
+          icon: <IconTrash size={14} />,
+          danger: true,
+          onClick: async () => {
+            const ok = await confirm({
+              title: 'Discard all uncommitted changes?',
+              body: 'Every change, staged or not, is thrown away and new files are deleted. Your folder goes back to the last commit. This can’t be undone. (Stash instead if you might want them later.)',
+              confirm: 'Discard everything',
+              danger: true,
+            });
+            const all = [...(wc?.staged ?? []), ...(wc?.unstaged ?? [])].flatMap((f) => (f.oldPath ? [f.path, f.oldPath] : [f.path]));
+            if (ok && all.length) run('Discard', () => ops.discard([...new Set(all)], false), { ok: 'All changes discarded' });
+          },
+        },
+      ]);
+      return;
+    }
+    const short = c.sha.slice(0, 7);
+    const isHead = c.sha === data.repo.head?.sha;
+    const isMerge = c.parents.length > 1;
+    const onBranch = !!data.repo.head?.branch;
+    const branches = (refsBySha.get(c.sha) ?? []).filter((r) => r.kind !== 'tag' && !r.isHead);
+    const items: MenuItem[] = [{ heading: `${short} ${c.subject}` }];
+    const target = branches.find((r) => r.kind === 'local') ?? branches[0];
+    if (target) {
+      items.push({ label: `Check out ${shortName(target)}`, icon: <IconBranch size={14} />, onClick: () => checkout(target) });
+      items.push({ label: `Merge ${target.name} into ${headName}`, icon: <IconMerge size={14} />, onClick: () => merge(target.name, target.name), disabled: opBusy });
+      items.push({ label: `Rebase ${headName} onto ${target.name}…`, icon: <IconRebase size={14} />, onClick: () => rebase(target.name, target.name), disabled: opBusy || !onBranch });
+      items.push({ separator: true });
+    }
+    if (!isHead) {
+      items.push({
+        label: `Cherry-pick onto ${headName}`,
+        icon: <IconCherry size={14} />,
+        disabled: isMerge || opBusy,
+        hint: isMerge ? 'Merge commits can’t be cherry-picked here' : 'Copy this commit’s changes onto the current branch as a new commit',
+        onClick: () => run('Cherry-pick', () => ops.cherryPick(c.sha), { ok: `Cherry-picked ${short} onto ${headName}` }),
+      });
+      if (!target) {
+        items.push({ label: `Merge ${short} into ${headName}`, icon: <IconMerge size={14} />, onClick: () => merge(c.sha, short), disabled: opBusy });
+        items.push({ label: `Rebase ${headName} onto ${short}…`, icon: <IconRebase size={14} />, onClick: () => rebase(c.sha, short), disabled: opBusy || !onBranch });
+      }
+    }
+    items.push({
+      label: 'Revert commit',
+      icon: <IconUndo size={14} />,
+      disabled: isMerge || opBusy,
+      hint: 'Add a new commit that undoes this one',
+      onClick: () => run('Revert', () => ops.revert(c.sha), { ok: `Reverted ${short}` }),
+    });
+    if (!isHead) {
+      items.push({ separator: true });
+      items.push({ label: `Reset ${headName} here, keep changes staged`, icon: <IconReset size={14} />, onClick: () => reset(c, 'soft'), disabled: opBusy, hint: 'git reset --soft' });
+      items.push({ label: `Reset ${headName} here, keep changes unstaged`, icon: <IconReset size={14} />, onClick: () => reset(c, 'mixed'), disabled: opBusy, hint: 'git reset --mixed' });
+      items.push({ label: `Reset ${headName} here, discard changes…`, icon: <IconReset size={14} />, danger: true, onClick: () => reset(c, 'hard'), disabled: opBusy, hint: 'git reset --hard' });
+    }
+    items.push({ separator: true });
+    items.push({ label: 'Create branch here…', icon: <IconPlus size={14} />, onClick: () => newBranch(c.sha, short) });
+    items.push({ label: 'Create tag here…', icon: <IconTag size={14} />, onClick: () => newTag(c.sha, short) });
+    if (!isHead) items.push({ label: 'Check out this commit (detached)', icon: <IconBranch size={14} />, onClick: () => run('Checkout', () => ops.checkoutCommit(c.sha), { ok: `Checked out ${short}` }) });
+    items.push({ label: 'Copy commit id', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(c.sha) });
+    openMenu(e, items);
+  }
+
+  function stashMenu(e: React.MouseEvent, st: Stash) {
+    if (!ops) return;
+    const label = st.message.replace(/^On [^:]+: /, '');
+    openMenu(e, [
+      { heading: `${st.name} ${label}` },
+      { label: 'Pop (apply and remove)', icon: <IconDown size={14} />, onClick: () => run('Pop', () => ops.stashPop(st.name), { ok: 'Stash applied and removed' }) },
+      { label: 'Apply (keep the stash)', icon: <IconDown size={14} />, onClick: () => run('Apply', () => ops.stashApply(st.name), { ok: 'Stash applied' }) },
+      { separator: true },
+      { label: 'Create branch from it…', icon: <IconPlus size={14} />, onClick: () => newBranch(st.sha, st.name), hint: 'A branch at the stash commit' },
+      {
+        label: 'Drop…',
+        icon: <IconTrash size={14} />,
+        danger: true,
+        onClick: async () => {
+          const ok = await confirm({ title: 'Drop this stash?', body: <>“{label}” is deleted. This can’t be undone from here.</>, confirm: 'Drop', danger: true });
+          if (ok) run('Drop', () => ops.stashDrop(st.name), { ok: 'Stash dropped' });
+        },
+      },
+    ]);
+  }
+
+  // The working-copy file in the diff view tracks the newest status. When it
+  // moves to the other list (staged it all), follow it; when it's gone, close.
+  const wipFile = useMemo(() => {
+    if (!openWip || !wc) return null;
+    const find = (side: Side) => wc[side].find((f) => f.path === openWip.path);
+    const here = find(openWip.side);
+    if (here) return { side: openWip.side, file: here };
+    for (const side of ['unstaged', 'staged', 'conflicted'] as Side[]) {
+      const f = find(side);
+      if (f) return { side, file: f };
+    }
+    return null;
+  }, [openWip, wc]);
+
+  const staging: Staging | undefined =
+    ops && wipFile
+      ? {
+          side: wipFile.side,
+          busy: !!busy,
+          onPatch: async (patch, mode, what) => {
+            if (mode === 'discard') {
+              const ok = await confirm({ title: `Discard ${what}?`, body: 'Those changes are thrown away. This can’t be undone.', confirm: 'Discard', danger: true });
+              if (!ok) return;
+            }
+            run(mode, () => ops.applyPatch(patch, { cached: mode !== 'discard', reverse: mode !== 'stage' }));
+          },
+          onFile: async (action) => {
+            const f = wipFile.file;
+            const paths = f.oldPath ? [f.path, f.oldPath] : [f.path];
+            if (action === 'stage') run('Stage', () => ops.stage(paths));
+            else if (action === 'unstage') run('Unstage', () => ops.unstage(paths));
+            else {
+              const untracked = f.status === 'untracked';
+              const ok = await confirm({
+                title: untracked ? `Delete ${f.path}?` : `Discard changes to ${f.path}?`,
+                body: untracked ? 'It’s a new file, so it is deleted from disk. This can’t be undone.' : 'Your unstaged edits are thrown away. This can’t be undone.',
+                confirm: untracked ? 'Delete' : 'Discard',
+                danger: true,
+              });
+              if (ok) run('Discard', () => ops.discard(paths, true), { ok: untracked ? `Deleted ${f.path}` : `Discarded changes to ${f.path}` });
+            }
+          },
+        }
+      : undefined;
 
   async function runAction(name: 'fetch' | 'pull' | 'push' | 'submodule-update') {
     if (!provider.action) return;
@@ -234,6 +554,11 @@ export function RepoView({ provider, active, onLoaded }: {
               {headLabel}
             </span>
           )}
+          {wc?.state && (
+            <button className="op-chip" onClick={() => setSelected(WIP_SHA)} title="In progress: open Uncommitted changes to continue or abort">
+              {opTitle(wc.state)}
+            </button>
+          )}
         </div>
         <label className="search">
           <IconSearch size={14} />
@@ -291,6 +616,10 @@ export function RepoView({ provider, active, onLoaded }: {
             submoduleRoute={provider.submoduleRoute}
             onUpdateSubmodules={provider.action ? () => runAction('submodule-update') : undefined}
             busy={!!busy}
+            stashes={ops ? stashes : undefined}
+            onRefMenu={ops ? refMenu : undefined}
+            onStashOpen={(st) => setSelected(st.sha)}
+            onStashMenu={ops ? stashMenu : undefined}
           />
           <main className="center">
             {commits.length ? (
@@ -305,22 +634,45 @@ export function RepoView({ provider, active, onLoaded }: {
                 isLocal={provider.kind === 'local'}
                 wipCount={data.repo.changes ?? 0}
                 scrollTo={scrollTo}
+                onRowMenu={ops ? commitMenu : undefined}
               />
             ) : (
               <div className="center-msg muted">No commits yet.</div>
             )}
-            {openFile && (
+            {selected === WIP_SHA && wipFile ? (
               <DiffView
-                file={openFile}
+                file={wipFile.file}
                 provider={provider}
                 active={active}
-                onClose={() => setOpenFile(null)}
-                context={selected === WIP_SHA ? 'working copy' : sel ? sel.sha.slice(0, 7) : ''}
+                onClose={() => setOpenWip(null)}
+                context={wipFile.side}
+                staging={staging}
               />
+            ) : (
+              openFile && (
+                <DiffView
+                  file={openFile}
+                  provider={provider}
+                  active={active}
+                  onClose={() => setOpenFile(null)}
+                  context={sel ? sel.sha.slice(0, 7) : selected ? selected.slice(0, 7) : ''}
+                />
+              )
             )}
           </main>
-          {selected === WIP_SHA ? (
-            <WipPanel files={wipFiles} loading={detailLoading} error={detailError} activeFile={openFile?.path} onOpenFile={setOpenFile} />
+          {selected === WIP_SHA && ops ? (
+            <WorkingCopyPanel
+              ops={ops}
+              repoKey={provider.key}
+              wc={wc}
+              loading={loading}
+              error={wcError}
+              active={wipFile ? { side: wipFile.side, path: wipFile.file.path } : undefined}
+              onOpen={(side, f) => setOpenWip({ side, path: f.path })}
+              run={run}
+              openMenu={openMenu}
+              busy={!!busy}
+            />
           ) : (
             <DetailPanel
               detail={detail && detail.sha === selected ? detail : null}
@@ -334,6 +686,7 @@ export function RepoView({ provider, active, onLoaded }: {
         </div>
       )}
 
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={'toast ' + t.kind}>{t.text}</div>

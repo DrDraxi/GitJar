@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import type { Ref, RepoInfo, Submodule } from '../types';
-import { IconBranch, IconCheck, IconChevron, IconCloud, IconExternal, IconFetch, IconLaptop, IconSearch, IconSubmodule, IconTag } from './icons';
+import type { Ref, RepoInfo, Stash, Submodule } from '../types';
+import { timeAgo } from '../lib/format';
+import { IconBranch, IconCheck, IconChevron, IconCloud, IconExternal, IconFetch, IconLaptop, IconSearch, IconStash, IconSubmodule, IconTag } from './icons';
 
 const SUB_STATE: Record<Submodule['state'], { label: string; hint: string } | null> = {
   clean: null,
@@ -32,6 +33,7 @@ function Section({ title, count, icon, defaultOpen = true, extra, children }: {
 
 export function Sidebar({
   repo, filter, setFilter, onJump, onCheckout, branchUrl, selectedSha, submoduleRoute, onUpdateSubmodules, busy,
+  stashes, onRefMenu, onStashOpen, onStashMenu,
 }: {
   repo: RepoInfo;
   filter: string;
@@ -44,6 +46,11 @@ export function Sidebar({
   submoduleRoute?: (path: string) => string | undefined;
   onUpdateSubmodules?: () => void;
   busy?: boolean;
+  /** Local repos: stashed changes. */
+  stashes?: Stash[];
+  onRefMenu?: (e: React.MouseEvent, ref: Ref) => void;
+  onStashOpen?: (s: Stash) => void;
+  onStashMenu?: (e: React.MouseEvent, s: Stash) => void;
 }) {
   const f = filter.trim().toLowerCase();
   const visible = (r: Ref) => !f || r.name.toLowerCase().includes(f);
@@ -73,7 +80,8 @@ export function Sidebar({
         className={'side-item' + (r.isHead ? ' head' : '') + (selectedSha === r.sha ? ' current' : '')}
         onClick={() => onJump(r)}
         onDoubleClick={() => onCheckout && r.kind !== 'tag' && !r.isHead && onCheckout(r)}
-        title={onCheckout && r.kind !== 'tag' ? `${r.name}\nDouble-click to check out` : r.name}
+        onContextMenu={onRefMenu ? (e) => onRefMenu(e, r) : undefined}
+        title={onCheckout && r.kind !== 'tag' ? `${r.name}\nDouble-click to check out${onRefMenu ? ' · right-click for more' : ''}` : r.name}
       >
         {r.isHead ? <IconCheck size={13} className="head-icon" /> : <span className="spacer" />}
         <span className="label">{label}</span>
@@ -162,6 +170,24 @@ export function Sidebar({
           >
             {shownSubs.map(subItem)}
             {!shownSubs.length && <li className="side-none">No matches</li>}
+          </Section>
+        )}
+        {stashes && stashes.length > 0 && (
+          <Section title="Stashes" count={stashes.length} icon={<IconStash size={14} />}>
+            {stashes.map((st) => (
+              <li key={st.name}>
+                <div
+                  className={'side-item stash' + (selectedSha === st.sha ? ' current' : '')}
+                  onClick={() => onStashOpen?.(st)}
+                  onContextMenu={onStashMenu ? (e) => onStashMenu(e, st) : undefined}
+                  title={`${st.message}\n${st.name} · ${timeAgo(st.date)}\nRight-click to apply, pop or drop`}
+                >
+                  <span className="spacer" />
+                  <span className="label">{st.message.replace(/^On [^:]+: /, '')}</span>
+                  <span className="stash-age">{timeAgo(st.date)}</span>
+                </div>
+              </li>
+            ))}
           </Section>
         )}
         {tags.length > 0 && (

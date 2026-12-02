@@ -41,3 +41,11 @@ export const IconGlobe = make(<><circle cx="12" cy="12" r="9" /><path d="M3 12h1
 export const IconHub = make(<><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z" /><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3" /><path d="M9 7h6" /></>);
 export const IconTea = make(<><path d="M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5V9z" /><path d="M16 10.5h1.5a2.5 2.5 0 0 1 0 5H16" /><path d="M9 3.5c-.8 1 .8 2 0 3M12.5 3.5c-.8 1 .8 2 0 3" /></>);
 export const IconLab = make(<><rect x="4" y="4" width="16" height="6" rx="1.5" /><rect x="4" y="14" width="16" height="6" rx="1.5" /><path d="M8 7h.01M8 17h.01" /></>);
+export const IconMinus = make(<path d="M5 12h14" />);
+// A box with a lid: changes put aside.
+export const IconStash = make(<><path d="M4 9h16v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z" /><path d="M3 5h18v4H3z" /><path d="M10 13h4" /></>);
+export const IconUndo = make(<><path d="M9 14 4 9l5-5" /><path d="M4 9h10a6 6 0 0 1 0 12h-3" /></>);
+export const IconMerge = make(<><circle cx="6" cy="5" r="2.2" /><circle cx="6" cy="19" r="2.2" /><circle cx="18" cy="12" r="2.2" /><path d="M6 7.2v9.6M6 7.2c0 4 5.5 4.8 9.8 4.8" /></>);
+export const IconCherry = make(<><circle cx="7" cy="17" r="3.5" /><circle cx="17" cy="17" r="3.5" /><path d="M7 13.5C8 8 11 5 15 3M17 13.5C16.5 9 15.5 6 15 3" /></>);
+export const IconRebase = make(<><circle cx="6" cy="18" r="2.2" /><circle cx="18" cy="6" r="2.2" /><circle cx="18" cy="18" r="2.2" /><path d="M6 15.8V9a3 3 0 0 1 3-3h6.8M18 8.2v7.6" /></>);
+export const IconReset = make(<><path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5" /><path d="M4 4v4.5h4.5" /></>);

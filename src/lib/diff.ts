@@ -44,11 +44,12 @@ export function parseGitDiff(raw: string): FileChange[] {
     else if (copyTo) status = 'copied';
 
     const path = (status === 'deleted' ? oldPath : newPath) ?? oldPath ?? header;
+    const rawHeader = 'diff --git ' + header + '\n' + meta;
     // Usually marked by mode 160000, but a submodule that only has local
     // changes inside gets no index line; its patch gives it away either way.
     const submodule = submoduleChange(patch);
     if (submodule) {
-      files.push({ path, status, additions: 0, deletions: 0, submodule, patch });
+      files.push({ path, status, additions: 0, deletions: 0, submodule, patch, header: rawHeader });
       continue;
     }
     const { additions, deletions } = countLines(patch);
@@ -59,6 +60,7 @@ export function parseGitDiff(raw: string): FileChange[] {
       additions,
       deletions,
       binary: /^Binary files /m.test(meta) || /^GIT binary patch/m.test(meta),
+      header: rawHeader,
       ...clip(patch),
     });
   }

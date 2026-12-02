@@ -1,4 +1,4 @@
-import type { CommitDetail, FileChange, Provider, Ref, RepoData, SubmoduleLog } from '../types';
+import type { CommitDetail, FileChange, LocalOps, Provider, Ref, RepoData, Stash, SubmoduleLog, WorkingCopy } from '../types';
 import { routeFor } from '../components/routes';
 import { parseGitDiff } from '../lib/diff';
 import { desktop } from '../lib/desktop';
@@ -107,25 +107,6 @@ export function localProvider(path: string): Provider {
       return { ...c, files: parseGitDiff(c.diff), webUrl: this.commitUrl?.(sha) };
     },
 
-    async getWorkingChanges(): Promise<FileChange[]> {
-      const w = await call<{ files: { path: string; oldPath?: string; index: string; worktree: string }[]; diff: string }>('wip', {
-        path,
-      });
-      const parsed = new Map(parseGitDiff(w.diff).map((f) => [f.path, f]));
-      return w.files.map((f) => {
-        const d = parsed.get(f.path);
-        if (d) return d;
-        const untracked = f.index === '?';
-        return {
-          path: f.path,
-          oldPath: f.oldPath,
-          status: untracked ? 'untracked' : f.index === 'D' || f.worktree === 'D' ? 'deleted' : f.index === 'A' ? 'added' : 'modified',
-          additions: 0,
-          deletions: 0,
-        } satisfies FileChange;
-      });
-    },
-
     async checkout(ref: Ref) {
       await call('checkout', { path, ref: ref.name, kind: ref.kind });
     },
@@ -143,9 +124,91 @@ export function localProvider(path: string): Provider {
       return routeFor.local(joinPath(root, sub));
     },
 
+    local: localOps(path),
+
     commitUrl(sha) {
       if (!web) return;
       return /gitlab/i.test(web) ? `${web}/-/commit/${sha}` : `${web}/commit/${sha}`;
     },
+  };
+}
+
+type StatusEntry = { path: string; oldPath?: string; index: string; worktree: string };
+
+const STATUS: Record<string, FileChange['status']> = {
+  M: 'modified', T: 'modified', A: 'added', D: 'deleted', R: 'renamed', C: 'copied', '?': 'untracked',
+};
+
+const isConflict = (x: string, y: string) => x === 'U' || y === 'U' || (x === 'A' && y === 'A') || (x === 'D' && y === 'D');
+
+/** Sort `git status` entries into staged / unstaged / conflicted, each with its own diff. */
+export function splitWorkingCopy(w: {
+  files: StatusEntry[]; staged: string; unstaged: string; untracked: string; conflicts: string; state?: WorkingCopy['state'];
+}): WorkingCopy {
+  const byPath = (raw: string) => new Map(parseGitDiff(raw).map((f) => [f.path, f]));
+  const staged = byPath(w.staged);
+  const unstaged = byPath(w.unstaged);
+  const untracked = byPath(w.untracked);
+  const conflicts = byPath(w.conflicts);
+  const bare = (f: StatusEntry, status: FileChange['status']): FileChange => ({
+    path: f.path, oldPath: status === 'renamed' || status === 'copied' ? f.oldPath : undefined, status, additions: 0, deletions: 0,
+  });
+  const out: WorkingCopy = { staged: [], unstaged: [], conflicted: [], state: w.state };
+  for (const f of w.files) {
+    if (isConflict(f.index, f.worktree)) {
+      out.conflicted.push({ ...(conflicts.get(f.path) ?? bare(f, 'modified')), status: 'modified' });
+      continue;
+    }
+    if (f.index === '?') {
+      out.unstaged.push({ ...(untracked.get(f.path) ?? bare(f, 'untracked')), status: 'untracked' });
+      continue;
+    }
+    if (f.index !== ' ' && f.index !== '!') {
+      const st = STATUS[f.index] ?? 'modified';
+      out.staged.push({ ...bare(f, st), ...staged.get(f.path), status: st });
+    }
+    if (f.worktree !== ' ' && f.worktree !== '!') {
+      const st = STATUS[f.worktree] ?? 'modified';
+      out.unstaged.push({ ...bare(f, st), ...unstaged.get(f.path), status: st, oldPath: undefined });
+    }
+  }
+  const byName = (a: FileChange, b: FileChange) => a.path.localeCompare(b.path);
+  out.staged.sort(byName);
+  out.unstaged.sort(byName);
+  out.conflicted.sort(byName);
+  return out;
+}
+
+function localOps(path: string): LocalOps {
+  const run = async (route: string, args: Record<string, unknown> = {}) => (await call<{ output: string }>(route, { path, ...args })).output;
+  return {
+    async workingCopy() {
+      return splitWorkingCopy(await call('wip', { path }));
+    },
+    stage: async (paths = []) => void (await run('stage', { paths })),
+    unstage: async (paths = []) => void (await run('unstage', { paths })),
+    discard: async (paths, worktreeOnly) => void (await run('discard', { paths, worktreeOnly })),
+    applyPatch: async (patch, o) => void (await run('apply-patch', { patch, ...o })),
+    commit: (message, amend) => run('commit-changes', { message, amend }),
+    lastMessage: async () => (await call<{ message: string }>('last-message', { path })).message,
+    resolve: async (paths, how) => void (await run('resolve', { paths, how })),
+    ignore: (file) => run('ignore', { file }),
+    stashes: () => call<Stash[]>('stash/list', { path }),
+    stashPush: async (o) => void (await run('stash/push', { message: o.message ?? '', paths: o.paths ?? [], keepIndex: !!o.keepIndex })),
+    stashApply: (name) => run('stash/apply', { name }),
+    stashPop: (name) => run('stash/pop', { name }),
+    stashDrop: async (name) => void (await run('stash/drop', { name })),
+    merge: (rev, noFf = false) => run('merge', { rev, noFf }),
+    rebase: (onto) => run('rebase', { onto }),
+    cherryPick: (sha) => run('cherry-pick', { sha }),
+    revert: (sha) => run('revert', { sha }),
+    op: (action) => run('op', { action }),
+    reset: async (sha, mode) => void (await run('reset', { sha, mode })),
+    checkoutCommit: async (sha) => void (await run('checkout-commit', { sha })),
+    createBranch: async (name, at, checkout) => void (await run('branch/create', { name, at, checkout })),
+    deleteBranch: async (name, force) => void (await run('branch/delete', { name, force })),
+    renameBranch: async (from, to) => void (await run('branch/rename', { from, to })),
+    createTag: async (name, at) => void (await run('tag/create', { name, at })),
+    openFile: async (file, reveal) => void (await run('open-file', { file, reveal })),
   };
 }
