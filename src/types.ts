@@ -1,4 +1,4 @@
-export type ProviderKind = 'local' | 'github' | 'gitlab';
+export type ProviderKind = 'local' | 'github' | 'gitlab' | 'gitea';
 
 export interface Ref {
   kind: 'local' | 'remote' | 'tag';

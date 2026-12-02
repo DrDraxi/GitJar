@@ -3,8 +3,9 @@ import { getCliToken, getRecents, getToken, removeRecent, setToken, type Recent 
 import { localAvailable } from '../providers/local';
 import { parseGithubInput } from '../providers/github';
 import { DEFAULT_GITLAB_HOST, parseGitlabInput } from '../providers/gitlab';
+import { DEFAULT_GITEA_HOST, parseGiteaInput } from '../providers/gitea';
 import { timeAgo } from '../lib/format';
-import { IconClose, IconFolder, IconHub, IconKey, IconLab } from './icons';
+import { IconClose, IconFolder, IconHub, IconKey, IconLab, IconTea } from './icons';
 import { LocalRepos } from './LocalRepos';
 import { GithubSignIn } from './GithubSignIn';
 import { GithubRepos } from './GithubRepos';
@@ -51,6 +52,9 @@ export function Home() {
   const [ghInput, setGhInput] = useState('');
   const [glInput, setGlInput] = useState('');
   const [glHost, setGlHost] = useState(DEFAULT_GITLAB_HOST);
+  const [gtInput, setGtInput] = useState('');
+  const [gtHost, setGtHost] = useState(DEFAULT_GITEA_HOST);
+  const [gtToken, setGtTokenState] = useState(getToken('gitea', DEFAULT_GITEA_HOST));
   const [ghToken, setGhTokenState] = useState(getToken('github'));
   const [glToken, setGlTokenState] = useState(getToken('gitlab', DEFAULT_GITLAB_HOST));
   const [recents, setRecents] = useState<Recent[]>(getRecents());
@@ -73,6 +77,8 @@ export function Home() {
     return () => { live = false; clearTimeout(t); };
   }, [glHost]);
 
+  useEffect(() => setGtTokenState(getToken('gitea', gtHost.trim())), [gtHost]);
+
   const go = (route: string) => (location.hash = route);
 
   async function browse() {
@@ -92,6 +98,12 @@ export function Home() {
     go(routeFor.gitlab(r.host, r.path));
   }
 
+  function openGitea() {
+    const r = parseGiteaInput(gtInput, gtHost.trim() || DEFAULT_GITEA_HOST);
+    if (!r) return setErr({ card: 'gt', msg: 'Use owner/repo or a full repository link.' });
+    go(routeFor.gitea(r.host, r.owner, r.repo));
+  }
+
   return (
     <div className="home">
       <div className="home-inner">
@@ -104,7 +116,7 @@ export function Home() {
           </svg>
           <div>
             <h1>GitJar</h1>
-            <p className="muted">See every branch at a glance — on your machine, GitHub or GitLab.</p>
+            <p className="muted">See every branch at a glance — on your machine, GitHub, GitLab or Gitea.</p>
           </div>
         </header>
 
@@ -113,7 +125,7 @@ export function Home() {
             <div className="card-title"><IconFolder size={18} /> Local repository</div>
             {hasLocal === false ? (
               <p className="muted small">
-                Local repos need the desktop app (or <code>gitjar --serve</code>). On the web you can still peek at GitHub and GitLab.
+                Local repos need the desktop app (or <code>gitjar --serve</code>). On the web you can still peek at GitHub, GitLab and Gitea.
               </p>
             ) : (
               <>
@@ -162,6 +174,25 @@ export function Home() {
               help={<>A personal access token with the <b>read_api</b> scope, for private projects on {glHost || 'this host'}.</>}
             />
           </section>
+
+          <section className="card">
+            <div className="card-title"><IconTea size={18} /> Gitea / Forgejo</div>
+            <form onSubmit={(e) => { e.preventDefault(); openGitea(); }}>
+              <input placeholder="owner/repo or link" value={gtInput} onChange={(e) => { setGtInput(e.target.value); setErr(null); }} />
+              <div className="host-row">
+                <span className="muted small">Host</span>
+                <input className="host" value={gtHost} onChange={(e) => setGtHost(e.target.value)} />
+              </div>
+              <button className="btn primary wide" disabled={!gtInput.trim()}>Open</button>
+            </form>
+            {err?.card === 'gt' && <p className="field-err">{err.msg}</p>}
+            <TokenField
+              value={gtToken}
+              placeholder="Access token"
+              onSave={(v) => { setToken('gitea', v, gtHost.trim()); setGtTokenState(getToken('gitea', gtHost.trim())); }}
+              help={<>An access token with <b>read:repository</b> permission (Settings → Applications on {gtHost || 'your server'}), for private repos.</>}
+            />
+          </section>
         </div>
 
         {hasLocal && <LocalRepos />}
@@ -173,7 +204,7 @@ export function Home() {
             <h3>Recent</h3>
             <ul>
               {recents.map((r) => {
-                const Icon = r.kind === 'local' ? IconFolder : r.kind === 'github' ? IconHub : IconLab;
+                const Icon = { local: IconFolder, github: IconHub, gitlab: IconLab, gitea: IconTea }[r.kind];
                 const off = r.kind === 'local' && hasLocal === false;
                 return (
                   <li key={r.route}>
@@ -195,7 +226,7 @@ export function Home() {
 
         <footer className="home-foot muted small">
           Saved tokens and recent repos stay in this browser's storage. A GitHub sign-in is kept in your system's credential store in the desktop app, and in this browser's storage on the web.
-          A gh / glab login is only borrowed while the app runs and never stored. Tokens are sent only to the GitHub or GitLab API they belong to.
+          A gh / glab login is only borrowed while the app runs and never stored. Tokens are sent only to the GitHub, GitLab or Gitea API they belong to.
         </footer>
       </div>
     </div>
