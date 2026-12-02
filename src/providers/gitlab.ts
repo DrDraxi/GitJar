@@ -2,6 +2,7 @@ import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '
 import { clip, countLines, markSubmodule } from '../lib/diff';
 import { dateOrder } from '../lib/order';
 import { resolveTokens } from '../lib/connections';
+import { basicAuth } from '../lib/clone';
 
 export const DEFAULT_GITLAB_HOST = 'gitlab.com';
 
@@ -66,6 +67,10 @@ export function gitlabProvider(host: string, projectPath: string): Provider {
   return {
     kind: 'gitlab',
     key: `${host}/${projectPath}`,
+    async cloneSource() {
+      const t = preferred ?? (await resolveTokens('gitlab', host, projectPath.split('/')[0]))[0]?.token ?? '';
+      return { url: `${web}.git`, name: projectPath.split('/').pop()!, auth: t ? basicAuth('oauth2', t) : '' };
+    },
 
     async load(): Promise<RepoData> {
       const [project, branches, tags] = await Promise.all([

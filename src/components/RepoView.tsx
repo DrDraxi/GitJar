@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
 import { layoutGraph } from '../lib/graph';
+import { canClone, cloneRepo } from '../lib/clone';
+import { routeFor } from './routes';
 import { CommitList, WIP_SHA } from './CommitList';
 import { DetailPanel, WipPanel } from './DetailPanel';
 import { DiffView } from './DiffView';
@@ -200,6 +202,21 @@ export function RepoView({ provider, active, onLoaded }: {
     }
   }
 
+  async function clone() {
+    if (!provider.cloneSource) return;
+    setBusy('clone');
+    try {
+      const done = await cloneRepo(await provider.cloneSource());
+      if (!done) return;
+      toast('ok', done.existed ? `Already cloned at ${done.path}` : `Cloned to ${done.path}`);
+      location.hash = routeFor.local(done.path);
+    } catch (e: any) {
+      toast('err', e.message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const repo = data?.repo;
   const KindIcon = { local: IconFolder, github: IconHub, gitlab: IconLab, gitea: IconTea }[provider.kind];
   const headLabel = repo?.head?.branch ?? (repo?.head?.sha ? `detached @ ${repo.head.sha.slice(0, 7)}` : '');
@@ -236,6 +253,11 @@ export function RepoView({ provider, active, onLoaded }: {
                 <IconUp size={15} /> Push
               </button>
             </>
+          )}
+          {canClone && provider.cloneSource && (
+            <button className="btn" disabled={!!busy || !data} onClick={clone} title="Clone it to a folder on this computer and open it">
+              {busy === 'clone' ? <><span className="loader tiny" /> Cloning…</> : <><IconDown size={15} /> Clone</>}
+            </button>
           )}
           <button className="icon-btn" disabled={loading} onClick={() => load(true)} title="Reload">
             <IconRefresh className={loading ? 'spin' : ''} />

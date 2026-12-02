@@ -18,8 +18,8 @@ export const desktop = inTauri
           throw new Error(typeof e === 'string' ? e : (e as Error)?.message ?? String(e));
         }
       },
-      pickFolder: async (): Promise<string | null> => {
-        const r = await open({ directory: true, title: 'Choose a folder' });
+      pickFolder: async (title = 'Choose a folder', defaultPath?: string): Promise<string | null> => {
+        const r = await open({ directory: true, title, defaultPath });
         return typeof r === 'string' ? r : null;
       },
       /** `gjar` was run while this window is open. Returns an unsubscribe. */
