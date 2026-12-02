@@ -85,7 +85,7 @@ export function pillsFor(refs: Ref[], showRemoteIcon: boolean): Pill[] {
 }
 
 export function CommitList({
-  commits, layout, refsBySha, selected, onSelect, headSha, query, isLocal, wipCount, scrollTo,
+  commits, layout, refsBySha, selected, onSelect, headSha, query, isLocal, wipCount, scrollTo, onRowMenu,
 }: {
   commits: Commit[];
   layout: GraphLayout;
@@ -97,6 +97,8 @@ export function CommitList({
   isLocal: boolean;
   wipCount: number;
   scrollTo: { sha: string; n: number } | null;
+  /** Right-click on a row (local repos). */
+  onRowMenu?: (e: React.MouseEvent, c: Commit) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -189,6 +191,14 @@ export function CommitList({
                 className={'commit-row' + (selected === c.sha ? ' selected' : '') + (dim ? ' dim' : '') + (isWip ? ' wip' : '')}
                 style={{ top: i * ROW_H, height: ROW_H, gridTemplateColumns: cols, ['--lane' as any]: color }}
                 onClick={() => onSelect(c.sha)}
+                onContextMenu={
+                  onRowMenu
+                    ? (e) => {
+                        onSelect(c.sha);
+                        onRowMenu(e, c);
+                      }
+                    : undefined
+                }
               >
                 <GraphCell row={row} width={graphW} isHead={c.sha === headSha} isWip={isWip} isMerge={c.parents.length > 1} avatar={c.avatarUrl} />
                 <div className="desc">

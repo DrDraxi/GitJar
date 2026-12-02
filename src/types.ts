@@ -34,6 +34,8 @@ export interface FileChange {
   submodule?: { from?: string; to?: string; dirty?: boolean };
   /** Unified diff hunks (starting at the first @@ line). */
   patch?: string;
+  /** The `diff --git` header lines before the first hunk (local repos; used to build partial patches). */
+  header?: string;
   truncated?: boolean;
 }
 
@@ -102,13 +104,71 @@ export interface CloneSource {
   auth: string;
 }
 
+/** A multi-step operation git is in the middle of. */
+export interface OpState {
+  kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert';
+  subject?: string;
+  onto?: string;
+  step?: [number, number];
+  message?: string;
+}
+
+/** Uncommitted changes, split the way `git status` sees them. */
+export interface WorkingCopy {
+  staged: FileChange[];
+  unstaged: FileChange[];
+  conflicted: FileChange[];
+  state?: OpState;
+}
+
+export interface Stash {
+  /** stash@{n} */
+  name: string;
+  sha: string;
+  date: number;
+  message: string;
+}
+
+export type ResetMode = 'soft' | 'mixed' | 'hard';
+
+/** Things only a repo on this computer can do (desktop app / `gitjar --serve`). */
+export interface LocalOps {
+  workingCopy(): Promise<WorkingCopy>;
+  stage(paths?: string[]): Promise<void>;
+  unstage(paths?: string[]): Promise<void>;
+  /** worktreeOnly: drop unstaged edits only; else everything back to HEAD. */
+  discard(paths: string[], worktreeOnly: boolean): Promise<void>;
+  applyPatch(patch: string, opts: { cached: boolean; reverse: boolean }): Promise<void>;
+  commit(message: string, amend: boolean): Promise<string>;
+  lastMessage(): Promise<string>;
+  resolve(paths: string[], how: 'ours' | 'theirs' | 'mark'): Promise<void>;
+  ignore(path: string): Promise<string>;
+  stashes(): Promise<Stash[]>;
+  stashPush(opts: { message?: string; paths?: string[]; keepIndex?: boolean }): Promise<void>;
+  stashApply(name: string): Promise<string>;
+  stashPop(name: string): Promise<string>;
+  stashDrop(name: string): Promise<void>;
+  merge(rev: string, noFf?: boolean): Promise<string>;
+  rebase(onto: string): Promise<string>;
+  cherryPick(sha: string): Promise<string>;
+  revert(sha: string): Promise<string>;
+  op(action: 'continue' | 'abort' | 'skip'): Promise<string>;
+  reset(sha: string, mode: ResetMode): Promise<void>;
+  checkoutCommit(sha: string): Promise<void>;
+  createBranch(name: string, at: string, checkout: boolean): Promise<void>;
+  deleteBranch(name: string, force: boolean): Promise<void>;
+  renameBranch(from: string, to: string): Promise<void>;
+  createTag(name: string, at: string): Promise<void>;
+  /** Open a repo file in its default app, or show it in the file manager. */
+  openFile(path: string, reveal: boolean): Promise<void>;
+}
+
 export interface Provider {
   kind: ProviderKind;
   /** Key used for routing / recents */
   key: string;
   load(): Promise<RepoData>;
   getCommit(sha: string): Promise<CommitDetail>;
-  getWorkingChanges?(): Promise<FileChange[]>;
   checkout?(ref: Ref): Promise<void>;
   action?(name: 'fetch' | 'pull' | 'push' | 'submodule-update'): Promise<string>;
   /** Commits a submodule pointer change brings in (local repos). */
@@ -117,6 +177,8 @@ export interface Provider {
   submoduleRoute?(sub: string): string | undefined;
   commitUrl?(sha: string): string | undefined;
   branchUrl?(ref: Ref): string | undefined;
+  /** Staging, commits, stashes, merge/rebase/cherry-pick… (local repos only). */
+  local?: LocalOps;
   /** Remote repos: how to clone it, with the token that worked for loading it. */
   cloneSource?(): Promise<CloneSource>;
 }

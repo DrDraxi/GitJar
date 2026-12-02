@@ -87,16 +87,3 @@ export function DetailPanel({
     </aside>
   );
 }
-
-export function WipPanel({ files, loading, error, activeFile, onOpenFile }: {
-  files: FileChange[] | null; loading: boolean; error: string | null; activeFile?: string; onOpenFile: (f: FileChange) => void;
-}) {
-  return (
-    <aside className="detail">
-      <h2 className="detail-subject">Uncommitted changes</h2>
-      <p className="muted small">Everything in your working folder that differs from the checked-out commit, staged or not.</p>
-      {error && <div className="error-box">{error}</div>}
-      {loading && !files ? <div className="skeleton tall" /> : files && <FileList files={files} active={activeFile} onOpen={onOpenFile} />}
-    </aside>
-  );
-}

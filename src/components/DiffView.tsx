@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { FileChange, Provider, SubmoduleLog } from '../types';
 import { parsePatch } from '../lib/diff';
+import { buildPatch, canPickLines, hunkLines, type PatchMode } from '../lib/patch';
 import { timeAgo } from '../lib/format';
-import { IconClose, IconExternal } from './icons';
+import { IconClose, IconExternal, IconMinus, IconPlus, IconTrash } from './icons';
 import { FileStatus } from './FileList';
 
 const PAGE = 3000;
@@ -72,13 +73,55 @@ function SubmoduleDiff({ file, provider }: { file: FileChange; provider?: Provid
   );
 }
 
-export function DiffView({ file, onClose, context, provider, active = true }: {
-  file: FileChange; onClose: () => void; context: string; provider?: Provider; active?: boolean;
+/** Staging controls for a working-copy file. */
+export interface Staging {
+  side: 'staged' | 'unstaged' | 'conflicted';
+  busy: boolean;
+  /** Apply a partial patch (lines or a hunk). */
+  onPatch: (patch: string, mode: PatchMode, what: string) => void;
+  /** The whole file. */
+  onFile: (action: 'stage' | 'unstage' | 'discard') => void;
+}
+
+export function DiffView({ file, onClose, context, provider, active = true, staging }: {
+  file: FileChange; onClose: () => void; context: string; provider?: Provider; active?: boolean; staging?: Staging;
 }) {
   const lines = useMemo(() => (file.patch ? parsePatch(file.patch) : []), [file]);
   const [limit, setLimit] = useState(PAGE);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [anchor, setAnchor] = useState<number | null>(null);
 
-  useEffect(() => setLimit(PAGE), [file]);
+  useEffect(() => setLimit(PAGE), [file.path]);
+  // A new diff (after staging something) means new line numbers.
+  useEffect(() => {
+    setPicked(new Set());
+    setAnchor(null);
+  }, [file.patch, file.path]);
+
+  const side = staging?.side;
+  const pickable = !!staging && side !== 'conflicted' && canPickLines(file);
+  const isChange = (i: number) => lines[i]?.type === 'add' || lines[i]?.type === 'del';
+
+  function pickLine(e: React.MouseEvent, i: number) {
+    if (!pickable || !isChange(i)) return;
+    const next = new Set(picked);
+    if (e.shiftKey && anchor !== null) {
+      const [lo, hi] = anchor < i ? [anchor, i] : [i, anchor];
+      for (let k = lo; k <= hi; k++) if (isChange(k)) next.add(k);
+    } else if (next.has(i)) next.delete(i);
+    else next.add(i);
+    setAnchor(i);
+    setPicked(next);
+  }
+
+  function apply(sel: Set<number>, mode: PatchMode, what: string) {
+    if (!staging) return;
+    const patch = buildPatch(file, lines, sel, mode);
+    if (patch) staging.onPatch(patch, mode, what);
+  }
+
+  const n = picked.size;
+  const nLines = `${n} line${n === 1 ? '' : 's'}`;
 
   useEffect(() => {
     if (!active) return;
@@ -108,6 +151,44 @@ export function DiffView({ file, onClose, context, provider, active = true }: {
           </>
         )}
         <span className="diff-ctx">{context}</span>
+        {staging && side !== 'conflicted' && (
+          <div className="diff-stage">
+            {n > 0 && (
+              <>
+                {side === 'unstaged' ? (
+                  <>
+                    <button className="btn small" disabled={staging.busy} onClick={() => apply(picked, 'discard', nLines)} title="Throw these lines away (asks first)">
+                      <IconTrash size={13} /> Discard {nLines}
+                    </button>
+                    <button className="btn small primary" disabled={staging.busy} onClick={() => apply(picked, 'stage', nLines)}>
+                      <IconPlus size={13} /> Stage {nLines}
+                    </button>
+                  </>
+                ) : (
+                  <button className="btn small primary" disabled={staging.busy} onClick={() => apply(picked, 'unstage', nLines)}>
+                    <IconMinus size={13} /> Unstage {nLines}
+                  </button>
+                )}
+                <button className="link-btn" onClick={() => setPicked(new Set())}>Clear</button>
+              </>
+            )}
+            {n === 0 &&
+              (side === 'unstaged' ? (
+                <>
+                  <button className="btn small" disabled={staging.busy} onClick={() => staging.onFile('discard')} title="Throw away the changes to this file (asks first)">
+                    <IconTrash size={13} /> {file.status === 'untracked' ? 'Delete' : 'Discard'}
+                  </button>
+                  <button className="btn small primary" disabled={staging.busy} onClick={() => staging.onFile('stage')}>
+                    <IconPlus size={13} /> Stage file
+                  </button>
+                </>
+              ) : (
+                <button className="btn small" disabled={staging.busy} onClick={() => staging.onFile('unstage')}>
+                  <IconMinus size={13} /> Unstage file
+                </button>
+              ))}
+          </div>
+        )}
         <button className="icon-btn" onClick={onClose} title="Close (Esc)"><IconClose /></button>
       </div>
       <div className="diff-body">
@@ -120,13 +201,40 @@ export function DiffView({ file, onClose, context, provider, active = true }: {
             {file.truncated ? 'This diff is too large to show here.' : file.status === 'untracked' ? 'New untracked file.' : 'No content changes.'}
           </div>
         ) : (
-          <table className="diff-table">
+          <table className={'diff-table' + (pickable ? ' pickable' : '')}>
             <tbody>
+              {pickable && (
+                <tr className="pick-hint"><td colSpan={3}>Click lines to pick them (Shift-click for a range), or use the buttons on each hunk.</td></tr>
+              )}
               {lines.slice(0, limit).map((l, i) =>
                 l.type === 'hunk' ? (
-                  <tr key={i} className="hunk"><td colSpan={3}>{l.text}</td></tr>
+                  <tr key={i} className="hunk">
+                    <td colSpan={3}>
+                      <div className="hunk-row">
+                        <span className="hunk-text">{l.text}</span>
+                        {pickable && (
+                          <span className="hunk-btns">
+                            {side === 'unstaged' ? (
+                              <>
+                                <button className="btn tiny" disabled={staging!.busy} onClick={() => apply(new Set(hunkLines(lines, i)), 'discard', 'this hunk')}>
+                                  Discard hunk
+                                </button>
+                                <button className="btn tiny" disabled={staging!.busy} onClick={() => apply(new Set(hunkLines(lines, i)), 'stage', 'hunk')}>
+                                  Stage hunk
+                                </button>
+                              </>
+                            ) : (
+                              <button className="btn tiny" disabled={staging!.busy} onClick={() => apply(new Set(hunkLines(lines, i)), 'unstage', 'hunk')}>
+                                Unstage hunk
+                              </button>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
                 ) : (
-                  <tr key={i} className={l.type}>
+                  <tr key={i} className={l.type + (picked.has(i) ? ' picked' : '')} onMouseDown={(e) => e.shiftKey && e.preventDefault()} onClick={(e) => pickLine(e, i)}>
                     <td className="ln">{l.oldNo ?? ''}</td>
                     <td className="ln">{l.newNo ?? ''}</td>
                     <td className="code"><span className="mark">{l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}</span>{l.text}</td>

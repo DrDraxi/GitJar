@@ -1,6 +1,7 @@
 import type { FileChange } from '../types';
 
-const LETTER: Record<FileChange['status'], string> = {
+const LETTER: Record<FileChange['status'] | 'conflict', string> = {
+  conflict: '!',
   added: 'A',
   modified: 'M',
   deleted: 'D',
@@ -9,7 +10,7 @@ const LETTER: Record<FileChange['status'], string> = {
   untracked: 'U',
 };
 
-export function FileStatus({ status }: { status: FileChange['status'] }) {
+export function FileStatus({ status }: { status: FileChange['status'] | 'conflict' }) {
   return <span className={'fstatus ' + status} title={status}>{LETTER[status]}</span>;
 }
 

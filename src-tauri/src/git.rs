@@ -45,8 +45,42 @@ fn git(cwd: &Path, args: &[&str]) -> Command {
         .args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0");
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        // Never wait on an editor nobody can see (merge/rebase/cherry-pick
+        // --continue keep the message git prepared).
+        .env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true");
     c
+}
+
+/// Like `run`, feeding `input` to git's stdin (patches, commit messages).
+pub fn run_input(cwd: &Path, args: &[&str], input: &str) -> Result<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = git(cwd, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let data = input.as_bytes().to_vec();
+    // Write from another thread so a chatty git can't deadlock on a full pipe.
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&data);
+    });
+    let out = child.wait_with_output().map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
+    let _ = writer.join();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = if err.is_empty() { stdout.trim().to_string() } else { err };
+        return Err(ApiError::bad(if err.is_empty() { "git failed".into() } else { err }));
+    }
+    if stdout.trim().is_empty() {
+        return Ok(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    Ok(stdout)
 }
 
 /// Run git; on failure return its error message. On success returns stdout,
@@ -58,6 +92,8 @@ pub fn run(cwd: &Path, args: &[&str]) -> Result<String> {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        // merge/cherry-pick report conflicts on stdout
+        let err = if err.is_empty() { stdout.trim().to_string() } else { err };
         return Err(ApiError::bad(if err.is_empty() { "git failed".into() } else { err }));
     }
     if stdout.trim().is_empty() {
@@ -67,7 +103,7 @@ pub fn run(cwd: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// Like `run`, but failures just give an empty string (e.g. no HEAD yet).
-fn run_ok(cwd: &Path, args: &[&str]) -> String {
+pub(crate) fn run_ok(cwd: &Path, args: &[&str]) -> String {
     git(cwd, args)
         .output()
         .ok()
@@ -84,7 +120,7 @@ pub fn native_path(p: &str) -> String {
     }
 }
 
-fn assert_sha(sha: &str) -> Result<&str> {
+pub(crate) fn assert_sha(sha: &str) -> Result<&str> {
     if (4..=64).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit()) {
         Ok(sha)
     } else {
@@ -92,7 +128,7 @@ fn assert_sha(sha: &str) -> Result<&str> {
     }
 }
 
-fn assert_ref_name(name: &str) -> Result<&str> {
+pub(crate) fn assert_ref_name(name: &str) -> Result<&str> {
     let bad = name.is_empty()
         || name.starts_with('-')
         || name.contains("..")
@@ -195,7 +231,7 @@ fn track_number(track: &str, word: &str) -> u32 {
         .unwrap_or(0)
 }
 
-fn non_empty(s: &str) -> Option<String> {
+pub(crate) fn non_empty(s: &str) -> Option<String> {
     let s = s.trim();
     (!s.is_empty()).then(|| s.to_string())
 }
@@ -454,45 +490,6 @@ pub fn get_commit(root: &Path, sha: &str) -> Result<CommitDetail> {
         message: f[7].trim().to_string(),
         diff,
     })
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WipFile {
-    path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    old_path: Option<String>,
-    index: String,
-    worktree: String,
-}
-
-#[derive(Serialize)]
-pub struct Wip {
-    files: Vec<WipFile>,
-    diff: String,
-}
-
-/// Uncommitted changes: tracked changes vs HEAD plus untracked files.
-pub fn get_working_changes(root: &Path) -> Result<Wip> {
-    let status = run(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).unwrap_or_default();
-    let has_head = !run_ok(root, &["rev-parse", "-q", "--verify", "HEAD"]).trim().is_empty();
-    let mut files = Vec::new();
-    let mut parts = status.split('\0');
-    while let Some(rec) = parts.next() {
-        if rec.len() < 4 {
-            continue;
-        }
-        let x = &rec[0..1];
-        let y = &rec[1..2];
-        let old_path = if x == "R" || x == "C" { parts.next().map(String::from) } else { None };
-        files.push(WipFile { path: rec[3..].to_string(), old_path, index: x.into(), worktree: y.into() });
-    }
-    let diff = if has_head {
-        run_ok(root, &["diff", "-M", "--no-ext-diff", "HEAD"])
-    } else {
-        run_ok(root, &["diff", "-M", "--no-ext-diff", "--cached"])
-    };
-    Ok(Wip { files, diff })
 }
 
 pub fn checkout(root: &Path, name: &str, kind: &str) -> Result<String> {

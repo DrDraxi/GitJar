@@ -7,6 +7,7 @@ mod git;
 mod github_auth;
 mod server;
 mod workspace;
+mod worktree;
 
 use serde_json::Value;
 use std::path::PathBuf;
