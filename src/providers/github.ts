@@ -1,7 +1,7 @@
 import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
 import { clip, markSubmodule } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
-import { resolveToken } from '../lib/store';
+import { resolveGithubTokens, type ResolvedToken } from '../lib/store';
 
 const API = 'https://api.github.com';
 
@@ -17,41 +17,71 @@ export function parseGithubInput(input: string): { owner: string; repo: string }
 class GitHubError extends Error {}
 
 export function githubProvider(owner: string, repo: string): Provider {
-  const tokenP = resolveToken('github');
   let token = '';
+  /** The token that last worked for this repo; tried first next time. */
+  let preferred: ResolvedToken['source'] | null = null;
   const base = `/repos/${owner}/${repo}`;
   const web = `https://github.com/${owner}/${repo}`;
+  const NONE: ResolvedToken = { token: '', source: 'none' };
 
   async function gh<T>(path: string, init?: RequestInit): Promise<T> {
-    const auth = await tokenP;
-    token = auth.token;
-    const res = await fetch(API + path, {
-      ...init,
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...init?.headers,
-      },
-    });
-    if (res.ok) return res.json();
+    const list = await resolveGithubTokens();
+    let i = Math.max(0, list.findIndex((t) => t.source === preferred));
+    let res: Response;
+    let auth: ResolvedToken;
+    for (;;) {
+      auth = list[i] ?? NONE;
+      token = auth.token;
+      res = await fetch(API + path, {
+        ...init,
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...init?.headers,
+        },
+      });
+      const more = i + 1 < list.length;
+      // Not visible with this token (or it was rejected): try the next one.
+      if ((res.status === 401 || res.status === 404) && more) {
+        i++;
+        continue;
+      }
+      if (res.ok) {
+        const body = await res.json();
+        // GraphQL reports a repo it can't see as a NOT_FOUND error, not a 404.
+        if (more && path === '/graphql' && !body?.data?.repository && body?.errors?.some((e: any) => e.type === 'NOT_FOUND')) {
+          i++;
+          continue;
+        }
+        preferred = auth.source;
+        return body;
+      }
+      break;
+    }
     if (res.status === 401) {
       throw new GitHubError(
-        auth.source === 'gh'
-          ? 'GitHub rejected the token from your gh login. Run `gh auth login` again.'
-          : 'GitHub rejected the saved token. Update it on the start screen.',
+        auth.source === 'app'
+          ? 'Your GitHub sign-in has expired. Sign in again on the start screen.'
+          : auth.source === 'gh'
+            ? 'GitHub rejected the token from your gh login. Run `gh auth login` again.'
+            : 'GitHub rejected the saved token. Update it on the start screen.',
       );
     }
     if ((res.status === 403 || res.status === 429) && res.headers.get('x-ratelimit-remaining') === '0') {
       throw new GitHubError(
         token
           ? 'GitHub rate limit reached. Try again in a little while.'
-          : 'GitHub allows 60 anonymous requests per hour and they are used up. Add a token to keep going.',
+          : 'GitHub allows 60 anonymous requests per hour and they are used up. Sign in with GitHub to keep going.',
       );
     }
     if (res.status === 404) {
       throw new GitHubError(
-        token ? `Repository ${owner}/${repo} not found (or the token can't see it).` : `Repository ${owner}/${repo} not found. Private repos need a token.`,
+        auth.source === 'app'
+          ? `Repository ${owner}/${repo} not found. If it's private, install GitJar on the account that owns it (start screen → GitHub).`
+          : token
+            ? `Repository ${owner}/${repo} not found (or the token can't see it).`
+            : `Repository ${owner}/${repo} not found. Private repos need you to sign in with GitHub.`,
       );
     }
     let msg = `GitHub request failed (${res.status})`;
@@ -216,7 +246,7 @@ export function githubProvider(owner: string, repo: string): Provider {
         webUrl: meta.html_url,
         note:
           hidden > 0
-            ? `Without a token only ${shown.size} of ${branches.length}${branches.length === 100 ? '+' : ''} branches are loaded. Add a GitHub token to see them all.`
+            ? `Without a token only ${shown.size} of ${branches.length}${branches.length === 100 ? '+' : ''} branches are loaded. Sign in with GitHub to see them all.`
             : undefined,
       },
       commits: dateOrder(commits),
@@ -227,7 +257,7 @@ export function githubProvider(owner: string, repo: string): Provider {
     kind: 'github',
     key: `${owner}/${repo}`,
 
-    load: async () => ((await tokenP).token ? loadGraphQL() : loadRest()),
+    load: async () => ((await resolveGithubTokens()).length ? loadGraphQL() : loadRest()),
 
     async getCommit(sha): Promise<CommitDetail> {
       const c = await gh<any>(`${base}/commits/${sha}`);

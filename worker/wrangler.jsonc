@@ -1,0 +1,21 @@
+// GitJar web: `npm run build:web`, then `npx wrangler deploy` from this folder.
+{
+  "name": "gitjar",
+  // The Cloudflare account that holds jares.io (not a secret).
+  "account_id": "d61dcbde992cb74051bdca25091ea4d0",
+  "main": "index.js",
+  "compatibility_date": "2026-11-01",
+  // Served at https://git.jares.io (the jares.io zone must be on the same Cloudflare account).
+  "routes": [{ "pattern": "git.jares.io", "custom_domain": true }],
+  "workers_dev": false,
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/auth/*"]
+  },
+  "vars": {
+    // Same value as clientId in ../github-app.json. Not a secret.
+    "GITHUB_CLIENT_ID": "Iv23liAltrNK4zwZDFd2"
+  }
+  // The client secret is set with: npx wrangler secret put GITHUB_CLIENT_SECRET
+}

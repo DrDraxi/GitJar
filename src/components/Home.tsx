@@ -7,6 +7,8 @@ import { DEFAULT_GITEA_HOST, parseGiteaInput } from '../providers/gitea';
 import { timeAgo } from '../lib/format';
 import { IconClose, IconFolder, IconHub, IconKey, IconLab, IconTea } from './icons';
 import { LocalRepos } from './LocalRepos';
+import { GithubSignIn } from './GithubSignIn';
+import { GithubRepos } from './GithubRepos';
 import { routeFor } from './routes';
 import { desktop as desktopApi } from '../lib/desktop';
 
@@ -60,6 +62,7 @@ export function Home() {
   const desktop = !!desktopApi;
 
   const [ghCli, setGhCli] = useState<string | null>(null);
+  const [ghSignedIn, setGhSignedIn] = useState(false);
   const [glCli, setGlCli] = useState<string | null>(null);
 
   useEffect(() => {
@@ -142,13 +145,14 @@ export function Home() {
               <button className="btn primary wide" disabled={!ghInput.trim()}>Open</button>
             </form>
             {err?.card === 'gh' && <p className="field-err">{err.msg}</p>}
-            <TokenField
+            <GithubSignIn onChange={(s) => setGhSignedIn(s.signedIn)} />
+            {(!ghSignedIn || ghToken) && <TokenField
               value={ghToken}
               cli={ghCli}
               placeholder="github_pat_… or ghp_…"
               onSave={(v) => { setToken('github', v); setGhTokenState(getToken('github')); }}
               help={<>A fine-grained token with read-only <b>Contents</b> and <b>Metadata</b> access unlocks private repos and all branches (anonymous use is limited to 60 requests an hour).</>}
-            />
+            />}
           </section>
 
           <section className="card">
@@ -193,6 +197,8 @@ export function Home() {
 
         {hasLocal && <LocalRepos />}
 
+        <GithubRepos />
+
         {recents.length > 0 && (
           <section className="recents">
             <h3>Recent</h3>
@@ -219,8 +225,8 @@ export function Home() {
         )}
 
         <footer className="home-foot muted small">
-          Saved tokens and recent repos stay in this browser's storage. A gh / glab login is only borrowed while the app runs and never stored.
-          Tokens are sent only to the GitHub, GitLab or Gitea API they belong to.
+          Saved tokens and recent repos stay in this browser's storage. A GitHub sign-in is kept in your system's credential store in the desktop app, and in this browser's storage on the web.
+          A gh / glab login is only borrowed while the app runs and never stored. Tokens are sent only to the GitHub, GitLab or Gitea API they belong to.
         </footer>
       </div>
     </div>

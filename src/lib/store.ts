@@ -1,5 +1,6 @@
 import type { ProviderKind } from '../types';
 import { call, localAvailable } from '../providers/local';
+import { githubAuth, onAuthChange } from './githubAuth';
 
 // Tokens and recents live in localStorage on this device only. They are sent
 // only to the API host they belong to (api.github.com, or the GitLab / Gitea host).
@@ -17,12 +18,16 @@ export function setToken(kind: TokenKind, token: string, host = '') {
   const key = TOKEN_PREFIX + kind + (host ? ':' + host : '');
   if (token) localStorage.setItem(key, token.trim());
   else localStorage.removeItem(key);
+  githubTokens = null;
 }
 
 export interface ResolvedToken {
   token: string;
-  /** 'saved' = typed in on the start screen, 'gh'/'glab' = borrowed from a signed-in CLI */
-  source: 'saved' | 'gh' | 'glab' | 'none';
+  /**
+   * 'app' = Sign in with GitHub, 'saved' = typed in on the start screen,
+   * 'gh'/'glab' = borrowed from a signed-in CLI
+   */
+  source: 'app' | 'saved' | 'gh' | 'glab' | 'none';
 }
 
 const cliCache = new Map<string, Promise<ResolvedToken>>();
@@ -47,6 +52,32 @@ export function getCliToken(kind: TokenKind, host = ''): Promise<ResolvedToken> 
     cliCache.set(key, p);
   }
   return p;
+}
+
+let githubTokens: { at: number; p: Promise<ResolvedToken[]> } | null = null;
+onAuthChange(() => (githubTokens = null));
+
+/**
+ * Every GitHub token we could use, best first: the GitHub sign-in, a token
+ * typed in on the start screen, then the gh CLI login. A provider falls back
+ * to the next one when a repo isn't visible with the first (the GitHub App
+ * only sees accounts it's installed on). Re-read every minute so a refreshed
+ * sign-in token is picked up.
+ */
+export function resolveGithubTokens(): Promise<ResolvedToken[]> {
+  if (!githubTokens || Date.now() - githubTokens.at > 60_000) {
+    const p = (async () => {
+      const [app, cli] = await Promise.all([githubAuth.token(), getCliToken('github')]);
+      const saved = getToken('github');
+      const list: ResolvedToken[] = [];
+      if (app) list.push({ token: app, source: 'app' });
+      if (saved) list.push({ token: saved, source: 'saved' });
+      if (cli.token && cli.token !== saved) list.push(cli);
+      return list;
+    })();
+    githubTokens = { at: Date.now(), p };
+  }
+  return githubTokens.p;
 }
 
 /** A token saved on the start screen wins; otherwise fall back to the CLI login. */
