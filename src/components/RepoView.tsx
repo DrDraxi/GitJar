@@ -452,9 +452,70 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     run('Reset', () => ops.reset(c.sha, mode), { ok: `${headName} reset to ${short}` });
   }
 
+  const hostOf = (url?: string) => {
+    try {
+      return url ? new URL(url).host : '';
+    } catch {
+      return '';
+    }
+  };
+
+  /** Delete a branch on the server, after saying what that means. */
+  async function deleteOnServer(name: string) {
+    const del = provider.deleteRemoteBranch;
+    if (!del || !data) return;
+    const isLocalRepo = !!ops;
+    const remote = isLocalRepo ? (data.repo.remotes ?? []).filter((x) => name.startsWith(x.name + '/')).sort((a, b) => b.name.length - a.name.length)[0] : undefined;
+    const branch = remote ? name.slice(remote.name.length + 1) : name;
+    const where = remote ? remote.name : provider.kind === 'github' ? 'GitHub' : hostOf(data.repo.webUrl) || 'the server';
+    const tracking = isLocalRepo ? data.repo.refs.filter((x) => x.kind === 'local' && x.upstream === name).map((x) => x.name) : [];
+    const ok = await confirm({
+      title: `Delete ${branch} on ${where}?`,
+      body: (
+        <>
+          The branch is removed from the server for everyone who uses it{provider.kind === 'github' || /github\.com/i.test(remote?.url ?? '') ? ', and open pull requests from it are closed' : ''}.
+          {tracking.length ? <> Your local branch <b>{tracking.join(', ')}</b> is kept.</> : null} This can’t be undone from GitJar.
+        </>
+      ),
+      confirm: 'Delete on server',
+      danger: true,
+    });
+    if (!ok) return;
+    run('Delete', () => del(name), {
+      ok: (o) => {
+        const via = (o as { via?: string } | undefined)?.via;
+        return via ? `Deleted ${branch} on ${where} · using ${via}` : `Deleted ${branch} on ${where}`;
+      },
+    });
+  }
+
   function refMenu(e: React.MouseEvent, r: Ref) {
-    if (!ops || !data) return;
+    if (!data) return;
     const name = r.name;
+    if (!ops) {
+      // Hosted repo: only what its API can do.
+      const items: MenuItem[] = [{ heading: name }];
+      if (pullHost) {
+        const pr = pullFor(r);
+        if (pr) items.push({ label: `Show pull request #${pr.number}`, icon: <IconPull size={14} />, onClick: () => showPull(pr.number) });
+        else if (r.kind !== 'tag' && !r.isDefault) items.push({ label: 'New pull request…', icon: <IconPull size={14} />, onClick: () => setCreatePull({ head: r.name }) });
+        if (items.length > 1) items.push({ separator: true });
+      }
+      if (r.kind !== 'tag' && provider.deleteRemoteBranch) {
+        items.push({
+          label: 'Delete branch on server…',
+          icon: <IconTrash size={14} />,
+          danger: true,
+          disabled: !!busy || !!r.isDefault,
+          hint: r.isDefault ? 'The default branch can’t be deleted' : undefined,
+          onClick: () => deleteOnServer(name),
+        });
+        items.push({ separator: true });
+      }
+      items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(name) });
+      openMenu(e, items);
+      return;
+    }
     const isHead = !!r.isHead;
     const items: MenuItem[] = [{ heading: name }];
     if (!isHead && r.kind !== 'tag') items.push({ label: `Check out ${shortName(r)}`, icon: <IconBranch size={14} />, onClick: () => checkout(r), disabled: !!busy });
@@ -492,6 +553,14 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           },
         });
       }
+      if (r.upstream && !r.gone && provider.deleteRemoteBranch) {
+        const up = r.upstream;
+        items.push({ label: `Delete ${up} on server…`, icon: <IconTrash size={14} />, danger: true, disabled: !!busy, onClick: () => deleteOnServer(up) });
+      }
+    }
+    if (r.kind === 'remote' && provider.deleteRemoteBranch && !/\/HEAD$/.test(name)) {
+      items.push({ separator: true });
+      items.push({ label: 'Delete on server…', icon: <IconTrash size={14} />, danger: true, disabled: !!busy, hint: 'git push --delete', onClick: () => deleteOnServer(name) });
     }
     const pr = pullFor(r);
     const branch = pullHost ? serverBranch(r) : undefined;
@@ -500,17 +569,6 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     else if (branch) items.push({ label: 'New pull request…', icon: <IconPull size={14} />, onClick: () => setCreatePull({ head: branch }) });
     items.push({ separator: true });
     items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(name) });
-    openMenu(e, items);
-  }
-
-  /** Branches of a repo browsed on the server: pull requests and copying the name. */
-  function remoteRefMenu(e: React.MouseEvent, r: Ref) {
-    const items: MenuItem[] = [{ heading: r.name }];
-    const pr = pullFor(r);
-    if (pr) items.push({ label: `Show pull request #${pr.number}`, icon: <IconPull size={14} />, onClick: () => showPull(pr.number) });
-    else if (r.kind !== 'tag' && !r.isDefault) items.push({ label: 'New pull request…', icon: <IconPull size={14} />, onClick: () => setCreatePull({ head: r.name }) });
-    items.push({ separator: true });
-    items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(r.name) });
     openMenu(e, items);
   }
 
@@ -1112,7 +1170,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             onUpdateSubmodules={provider.action ? () => runAction('submodule-update') : undefined}
             busy={!!busy}
             stashes={ops ? stashes : undefined}
-            onRefMenu={ops ? refMenu : pullHost ? remoteRefMenu : undefined}
+            onRefMenu={ops || provider.deleteRemoteBranch || pullHost ? refMenu : undefined}
             pullFor={pullHost ? pullFor : undefined}
             onShowPull={showPull}
             onStashOpen={(st) => setSelected(st.sha)}

@@ -4,6 +4,7 @@ import { dateOrder, pool } from '../lib/order';
 import type { ResolvedToken } from '../lib/store';
 import { GITHUB_HOST, resolveTokens } from '../lib/connections';
 import { basicAuth } from '../lib/clone';
+import { deleteBranchViaApi, encodeBranchPath } from '../lib/branchDelete';
 
 const API = 'https://api.github.com';
 
@@ -258,6 +259,18 @@ export function githubProvider(owner: string, repo: string): Provider {
 
   return {
     kind: 'github',
+
+    async deleteRemoteBranch(name) {
+      return deleteBranchViaApi({
+        tokens: await tokens(),
+        preferred,
+        url: `${API}${base}/git/refs/heads/${encodeBranchPath(name)}`,
+        headers: (t) => ({ Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', Authorization: `Bearer ${t}` }),
+        server: 'GitHub',
+        branch: name,
+        writeHint: 'It needs write access to the repo. For the GitJar GitHub app that means the Contents: Read and write permission; a fine-grained token needs Contents: Read and write too.',
+      });
+    },
     async cloneSource() {
       const t = preferred ?? (await tokens())[0]?.token ?? '';
       return { url: `${web}.git`, sshUrl: `git@github.com:${owner}/${repo}.git`, name: repo, auth: t ? basicAuth('x-access-token', t) : '' };
