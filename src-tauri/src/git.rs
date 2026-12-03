@@ -714,6 +714,14 @@ pub fn pull(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
 pub fn push(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
     run_remote(root, &["push"], remotes, false)
 }
+/// Publish one local branch to a remote and track it (`git push -u`), e.g.
+/// before opening a pull request for it.
+pub fn push_branch(root: &Path, remote: &str, branch: &str, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    let remote = assert_ref_name(remote)?;
+    let branch = assert_ref_name(branch)?;
+    let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    run_remote(root, &["push", "-u", remote, &spec], remotes, false)
+}
 
 /// `git submodule update --init --recursive`: check out the commits the
 /// repo records, cloning submodules that aren't there yet.

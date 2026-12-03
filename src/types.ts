@@ -172,6 +172,8 @@ export interface LocalOps {
   fileHistory(file: string): Promise<Commit[]>;
   /** Every tracked file. */
   listFiles(): Promise<string[]>;
+  /** Publish a local branch to a remote and track it (git push -u). */
+  pushBranch(remote: string, branch: string): Promise<{ output: string; via?: string }>;
   /** A fetch that never shows a login prompt (background refresh). */
   fetchQuiet(): Promise<void>;
 }
