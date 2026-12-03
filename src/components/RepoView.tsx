@@ -12,18 +12,22 @@ import { DiffView, type Staging } from './DiffView';
 import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, type MenuState } from './Menu';
 import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
+import { NewRepoDialog } from './NewRepoDialog';
 import { CommandPalette, type Command } from './CommandPalette';
 import { FileInspector, type InspectTab } from './FileInspector';
 import { getPrefs, resolvedTheme, setPrefs, usePrefs } from '../lib/prefs';
 import { pullHostFor, type PullRequest } from '../lib/pulls';
 import { PullsView, type PullFilter } from './PullsView';
 import { PullCreateDialog } from './PullCreateDialog';
+import { issueHostFor } from '../lib/issues';
+import { IssuesView, useOpenIssues, type IssueFilter } from './IssuesView';
+import { IssueCreateDialog } from './IssueCreateDialog';
 import { actionsHostFor, type WorkflowRun } from '../lib/actions';
 import { ActionsView, RunStateIcon, type ActionsSection } from './ActionsView';
 import {
   IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
   IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp, IconFile, IconKey, IconCloud, IconLaptop, IconHome,
-  IconPull, IconActions, IconPlay,
+  IconPull, IconIssue, IconActions, IconPlay,
 } from './icons';
 
 type Undo = { label?: string; run: () => Promise<unknown> };
@@ -146,8 +150,8 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const pendingFile = useRef<string | null>(null);
   const [lastFetch, setLastFetch] = useState(0);
   const panes = useLayout();
-  /** History (commit graph), the repo's pull requests, or its CI (Actions). */
-  const [view, setView] = useState<'history' | 'pulls' | 'actions'>('history');
+  /** History (commit graph), the repo's pull requests or issues, or its CI (Actions). */
+  const [view, setView] = useState<'history' | 'pulls' | 'issues' | 'actions'>('history');
   const [actionsSection, setActionsSection] = useState<ActionsSection>('runs');
   const [dispatchTick, setDispatchTick] = useState(0);
   const [latestRuns, setLatestRuns] = useState<WorkflowRun[] | null>(null);
@@ -157,6 +161,9 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const [pullsError, setPullsError] = useState<string | null>(null);
   const [pullsTick, setPullsTick] = useState(0);
   const [createPull, setCreatePull] = useState<{ head?: string } | null>(null);
+  const [issueFilter, setIssueFilter] = useState<IssueFilter>('open');
+  const [issueSel, setIssueSel] = useState<number | null>(null);
+  const [createIssue, setCreateIssue] = useState(false);
 
   /** The newest undoable step, for the toast's Undo button and Ctrl+Z. */
   const lastUndo = useRef<{ id: number; undo: Undo } | null>(null);
@@ -457,9 +464,70 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     run('Reset', () => ops.reset(c.sha, mode), { ok: `${headName} reset to ${short}` });
   }
 
+  const hostOf = (url?: string) => {
+    try {
+      return url ? new URL(url).host : '';
+    } catch {
+      return '';
+    }
+  };
+
+  /** Delete a branch on the server, after saying what that means. */
+  async function deleteOnServer(name: string) {
+    const del = provider.deleteRemoteBranch;
+    if (!del || !data) return;
+    const isLocalRepo = !!ops;
+    const remote = isLocalRepo ? (data.repo.remotes ?? []).filter((x) => name.startsWith(x.name + '/')).sort((a, b) => b.name.length - a.name.length)[0] : undefined;
+    const branch = remote ? name.slice(remote.name.length + 1) : name;
+    const where = remote ? remote.name : provider.kind === 'github' ? 'GitHub' : hostOf(data.repo.webUrl) || 'the server';
+    const tracking = isLocalRepo ? data.repo.refs.filter((x) => x.kind === 'local' && x.upstream === name).map((x) => x.name) : [];
+    const ok = await confirm({
+      title: `Delete ${branch} on ${where}?`,
+      body: (
+        <>
+          The branch is removed from the server for everyone who uses it{provider.kind === 'github' || /github\.com/i.test(remote?.url ?? '') ? ', and open pull requests from it are closed' : ''}.
+          {tracking.length ? <> Your local branch <b>{tracking.join(', ')}</b> is kept.</> : null} This can’t be undone from GitJar.
+        </>
+      ),
+      confirm: 'Delete on server',
+      danger: true,
+    });
+    if (!ok) return;
+    run('Delete', () => del(name), {
+      ok: (o) => {
+        const via = (o as { via?: string } | undefined)?.via;
+        return via ? `Deleted ${branch} on ${where} · using ${via}` : `Deleted ${branch} on ${where}`;
+      },
+    });
+  }
+
   function refMenu(e: React.MouseEvent, r: Ref) {
-    if (!ops || !data) return;
+    if (!data) return;
     const name = r.name;
+    if (!ops) {
+      // Hosted repo: only what its API can do.
+      const items: MenuItem[] = [{ heading: name }];
+      if (pullHost) {
+        const pr = pullFor(r);
+        if (pr) items.push({ label: `Show pull request #${pr.number}`, icon: <IconPull size={14} />, onClick: () => showPull(pr.number) });
+        else if (r.kind !== 'tag' && !r.isDefault) items.push({ label: 'New pull request…', icon: <IconPull size={14} />, onClick: () => setCreatePull({ head: r.name }) });
+        if (items.length > 1) items.push({ separator: true });
+      }
+      if (r.kind !== 'tag' && provider.deleteRemoteBranch) {
+        items.push({
+          label: 'Delete branch on server…',
+          icon: <IconTrash size={14} />,
+          danger: true,
+          disabled: !!busy || !!r.isDefault,
+          hint: r.isDefault ? 'The default branch can’t be deleted' : undefined,
+          onClick: () => deleteOnServer(name),
+        });
+        items.push({ separator: true });
+      }
+      items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(name) });
+      openMenu(e, items);
+      return;
+    }
     const isHead = !!r.isHead;
     const items: MenuItem[] = [{ heading: name }];
     if (!isHead && r.kind !== 'tag') items.push({ label: `Check out ${shortName(r)}`, icon: <IconBranch size={14} />, onClick: () => checkout(r), disabled: !!busy });
@@ -497,6 +565,14 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           },
         });
       }
+      if (r.upstream && !r.gone && provider.deleteRemoteBranch) {
+        const up = r.upstream;
+        items.push({ label: `Delete ${up} on server…`, icon: <IconTrash size={14} />, danger: true, disabled: !!busy, onClick: () => deleteOnServer(up) });
+      }
+    }
+    if (r.kind === 'remote' && provider.deleteRemoteBranch && !/\/HEAD$/.test(name)) {
+      items.push({ separator: true });
+      items.push({ label: 'Delete on server…', icon: <IconTrash size={14} />, danger: true, disabled: !!busy, hint: 'git push --delete', onClick: () => deleteOnServer(name) });
     }
     const pr = pullFor(r);
     const branch = pullHost ? serverBranch(r) : undefined;
@@ -505,17 +581,6 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     else if (branch) items.push({ label: 'New pull request…', icon: <IconPull size={14} />, onClick: () => setCreatePull({ head: branch }) });
     items.push({ separator: true });
     items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(name) });
-    openMenu(e, items);
-  }
-
-  /** Branches of a repo browsed on the server: pull requests and copying the name. */
-  function remoteRefMenu(e: React.MouseEvent, r: Ref) {
-    const items: MenuItem[] = [{ heading: r.name }];
-    const pr = pullFor(r);
-    if (pr) items.push({ label: `Show pull request #${pr.number}`, icon: <IconPull size={14} />, onClick: () => showPull(pr.number) });
-    else if (r.kind !== 'tag' && !r.isDefault) items.push({ label: 'New pull request…', icon: <IconPull size={14} />, onClick: () => setCreatePull({ head: r.name }) });
-    items.push({ separator: true });
-    items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(r.name) });
     openMenu(e, items);
   }
 
@@ -669,6 +734,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   // Pull / push access: checked quietly in the background, shown as a light
   // next to Push. The popover opens on click, or by itself after a sign-in failure.
   const [access, setAccess] = useState<{ reason?: string } | null>(null);
+  const [publishing, setPublishing] = useState(false);
   const remotesKey = (data?.repo.remotes ?? []).map((r) => `${r.name} ${r.url}`).join('|');
   const [accessState, setAccessState] = useState<AccessState>(() => accessCache.get(provider.key) ?? { reports: null, checking: false });
   const accessRun = useRef(0);
@@ -769,8 +835,11 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pullHostKey, active, pullsTick]);
   useEffect(() => {
-    if (!pullHost && view === 'pulls') setView('history');
+    if (!pullHost && (view === 'pulls' || view === 'issues')) setView('history');
   }, [pullHost, view]);
+  // Issues live next to the pull requests.
+  const issueHost = useMemo(() => issueHostFor(pullHost), [pullHost]);
+  const issues = useOpenIssues(issueHost, active);
 
   // CI (GitHub Actions, Gitea / Forgejo Actions) lives where pull requests do.
   const actionsHost = useMemo(
@@ -969,10 +1038,19 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     if (ops) {
       add(A, 'branch', 'Create branch…', () => newBranch(data.repo.head?.sha ?? 'HEAD', headName), { icon: <IconBranch size={14} />, keywords: 'new' });
     }
+    if (ops) {
+      add(A, 'publish', remotesKey ? 'Publish to a new repository…' : 'Publish…', () => setPublishing(true), {
+        icon: <IconUp size={14} />, keywords: 'create new repository remote github gitlab gitea upload', hint: 'Create it on a connected account and push',
+      });
+    }
     if (provider.checkAccess && remotesKey) add(A, 'access', 'Check pull and push access', () => setAccess({}), { icon: <IconKey size={14} /> });
     if (pullHost) {
       add(A, 'pulls', view === 'pulls' ? 'Show history' : 'Show pull requests', () => setView(view === 'pulls' ? 'history' : 'pulls'), { icon: <IconPull size={14} />, keywords: 'pr pull request merge request', hint: openPulls?.length ? `${openPulls.length} open` : undefined });
       add(A, 'newpull', 'New pull request…', () => setCreatePull({}), { icon: <IconPlus size={14} />, keywords: 'pr create open pull request' });
+    }
+    if (issueHost) {
+      add(A, 'issues', view === 'issues' ? 'Show history' : 'Show issues', () => setView(view === 'issues' ? 'history' : 'issues'), { icon: <IconIssue size={14} />, keywords: 'issue bug ticket', hint: issues.list?.length ? `${issues.list.length} open` : undefined });
+      add(A, 'newissue', 'New issue…', () => setCreateIssue(true), { icon: <IconPlus size={14} />, keywords: 'issue bug report create open' });
     }
     if (actionsHost) {
       add(A, 'actions', view === 'actions' ? 'Show history' : 'Show Actions (workflow runs)', () => setView(view === 'actions' ? 'history' : 'actions'), { icon: <IconActions size={14} />, keywords: 'ci actions workflow runs builds jobs logs' });
@@ -1015,7 +1093,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       }
     }
     return list;
-  }, [data, wc, provider, ops, prefs, remotesKey, headRef, pullHost, view, openPulls, actionsHost]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, wc, provider, ops, prefs, remotesKey, headRef, pullHost, view, openPulls, issueHost, issues.list, actionsHost]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Every tracked file: opens its blame / history.
   const loadFileCommands = useCallback(async (): Promise<Command[]> => {
@@ -1062,6 +1140,12 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
                   {!!openPulls?.length && <span className="seg-count">{openPulls.length}{openPulls.length >= 100 ? '+' : ''}</span>}
                 </button>
               )}
+              {issueHost && (
+                <button className={view === 'issues' ? 'on' : ''} onClick={() => setView('issues')} title={`Issues on ${issueHost.label}${issues.error ? `\n${issues.error}` : ''}`}>
+                  <IconIssue size={13} /> Issues
+                  {!!issues.list?.length && <span className="seg-count">{issues.list.length}{issues.list.length >= 300 ? '+' : ''}</span>}
+                </button>
+              )}
               {actionsHost && (
                 <button className={view === 'actions' ? 'on' : ''} onClick={() => setView('actions')}
                   title={`Workflow runs on ${actionsHost.label}${branchRun ? `\nLatest on ${branchRun.branch}: ${branchRun.name} #${branchRun.number}, ${branchRun.state}` : ''}`}>
@@ -1074,10 +1158,16 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         </div>
         <label className="search">
           <IconSearch size={14} />
-          <input ref={searchRef} placeholder={view === 'pulls' ? 'Search pull requests…' : view === 'actions' ? (actionsSection === 'deployments' ? 'Search deployments…' : actionsSection === 'workflows' ? 'Search workflows…' : 'Search runs…') : 'Search commits, authors, ids…'} value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input ref={searchRef} placeholder={view === 'pulls' ? 'Search pull requests…' : view === 'issues' ? 'Search issues…' : view === 'actions' ? (actionsSection === 'deployments' ? 'Search deployments…' : actionsSection === 'workflows' ? 'Search workflows…' : 'Search runs…') : 'Search commits, authors, ids…'} value={query} onChange={(e) => setQuery(e.target.value)} />
           {query && <button className="clear" onClick={() => setQuery('')}>×</button>}
         </label>
         <div className="actions">
+          {ops && data && !data.repo.remotes?.length && (
+            <button className="btn primary" disabled={!!busy} onClick={() => setPublishing(true)}
+              title="This repository has no remote yet. Create one on GitHub, GitLab or Gitea and push this branch to it.">
+              <IconUp size={15} /> Publish
+            </button>
+          )}
           {provider.action && (
             <>
               <button className="btn" disabled={!!busy} onClick={() => runAction('fetch')}
@@ -1129,7 +1219,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               </button>
             </span>
           )}
-          <button className="icon-btn" disabled={loading} onClick={() => (load(true), reloadPulls())} title="Reload">
+          <button className="icon-btn" disabled={loading} onClick={() => (load(true), reloadPulls(), issues.reload())} title="Reload">
             <IconRefresh className={loading ? 'spin' : ''} />
           </button>
           {repo?.webUrl && (
@@ -1164,13 +1254,28 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             onUpdateSubmodules={provider.action ? () => runAction('submodule-update') : undefined}
             busy={!!busy}
             stashes={ops ? stashes : undefined}
-            onRefMenu={ops ? refMenu : pullHost ? remoteRefMenu : undefined}
+            onRefMenu={ops || provider.deleteRemoteBranch || pullHost ? refMenu : undefined}
             pullFor={pullHost ? pullFor : undefined}
             onShowPull={showPull}
             onStashOpen={(st) => setSelected(st.sha)}
             onStashMenu={ops ? stashMenu : undefined}
           />
-          {view === 'actions' && actionsHost ? (
+          {view === 'issues' && issueHost ? (
+            <IssuesView
+              host={issueHost}
+              openIssues={issues.list}
+              openError={issues.error}
+              setOpenIssues={issues.setList}
+              filter={issueFilter}
+              setFilter={setIssueFilter}
+              query={query}
+              selected={issueSel}
+              setSelected={setIssueSel}
+              toast={toast}
+              onNew={() => setCreateIssue(true)}
+              onChanged={issues.reload}
+            />
+          ) : view === 'actions' && actionsHost ? (
             <ActionsView
               host={actionsHost}
               active={active && !palette}
@@ -1331,6 +1436,30 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         />
       )}
 
+      {createIssue && issueHost && (
+        <IssueCreateDialog
+          host={issueHost}
+          onCancel={() => setCreateIssue(false)}
+          onDone={(i) => {
+            setCreateIssue(false);
+            toast('ok', `Opened issue #${i.number}`);
+            issues.setList((l) => (l ? [i, ...l.filter((x) => x.number !== i.number)] : l));
+            setIssueFilter('open');
+            setIssueSel(i.number);
+            setView('issues');
+          }}
+        />
+      )}
+
+      {publishing && data && (
+        <NewRepoDialog
+          publishPath={data.repo.fullName}
+          localName={data.repo.name}
+          localRemotes={data.repo.remotes}
+          onClose={() => setPublishing(false)}
+          onPublished={() => { toast('ok', 'Published'); load(true); }}
+        />
+      )}
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       {palette && active && <CommandPalette commands={commands} loadMore={ops ? loadFileCommands : undefined} onClose={() => setPalette(false)} />}
       <div className="toasts">

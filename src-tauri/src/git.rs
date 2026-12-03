@@ -723,6 +723,78 @@ pub fn push_branch(root: &Path, remote: &str, branch: &str, remotes: &[RemoteAut
     run_remote(root, &["push", "-u", remote, &spec], remotes, false)
 }
 
+/// Delete a branch on a remote (`git push <remote> --delete`), signed like
+/// push. If the server no longer has it, the stale remote-tracking ref is
+/// pruned instead, so the branch list stops showing it.
+pub fn delete_remote_branch(root: &Path, remote: &str, branch: &str, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    let remote = assert_ref_name(remote)?;
+    let branch = assert_ref_name(branch)?;
+    if remote.contains('/') {
+        return Err(ApiError::bad("Invalid remote name"));
+    }
+    let names = run(root, &["remote"])?;
+    if !names.lines().any(|n| n.trim() == remote) {
+        return Err(ApiError::bad(format!("No remote called {remote}")));
+    }
+    let target = format!("refs/heads/{branch}");
+    match run_remote(root, &["push", remote, "--delete", &target], remotes, false) {
+        Ok(r) => Ok(r),
+        Err(e) if e.message.contains("remote ref does not exist") => {
+            let tracking = format!("{remote}/{branch}");
+            run(root, &["branch", "-d", "-r", &tracking])?;
+            Ok(RemoteOutput { output: format!("{branch} was already gone from {remote}; removed the stale {tracking}"), used: None })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// What publishing a local repo did: git's output, which offered sign-in it
+/// used, and the remote it pushed to.
+#[derive(Serialize)]
+pub struct Published {
+    pub output: String,
+    pub used: Option<usize>,
+    pub remote: String,
+}
+
+/// Publish a local repo to a repository just created on a server: add it as
+/// `remote` (unless a remote with that URL is already there) and push the
+/// current branch to it, setting it as the branch's upstream.
+pub fn publish(root: &Path, url: &str, remote: &str, remotes: &[RemoteAuth]) -> Result<Published> {
+    let url = url.trim();
+    if !(is_ssh_url(url) || https_origin(url).is_some()) || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(ApiError::bad("Only https:// and SSH addresses can be published to"));
+    }
+    if run_ok(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).trim().is_empty() {
+        return Err(ApiError::bad("This repository has no commits yet. Commit something first, then publish it."));
+    }
+    if run_ok(root, &["symbolic-ref", "--quiet", "HEAD"]).trim().is_empty() {
+        return Err(ApiError::bad("No branch is checked out. Check out a branch first, then publish it."));
+    }
+    let existing: Vec<(String, String)> = run_ok(root, &["remote", "-v"])
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            Some((it.next()?.to_string(), it.next()?.to_string()))
+        })
+        .collect();
+    let name = match existing.iter().find(|(_, u)| same_remote(u, url)) {
+        Some((n, _)) => n.clone(),
+        None => {
+            let name = assert_ref_name(remote.trim())?.to_string();
+            if existing.iter().any(|(n, _)| *n == name) {
+                return Err(ApiError::bad(format!(
+                    "This repository already has a remote called \"{name}\". Pick another name for the new one."
+                )));
+            }
+            run(root, &["remote", "add", "--", &name, url])?;
+            name
+        }
+    };
+    let out = run_remote(root, &["push", "-u", &name, "HEAD"], remotes, false)?;
+    Ok(Published { output: out.output, used: out.used, remote: name })
+}
+
 /// `git submodule update --init --recursive`: check out the commits the
 /// repo records, cloning submodules that aren't there yet.
 pub fn update_submodules(root: &Path) -> Result<String> {
@@ -918,6 +990,33 @@ mod clone_tests {
         assert!(is_auth_error("remote: Write access to repository not granted."));
         assert!(is_auth_error("fatal: could not read Username for 'https://github.com': terminal prompts disabled"));
         assert!(!is_auth_error("! [rejected] main -> main (non-fast-forward)"));
+    }
+
+    #[test]
+    fn delete_remote_branch_pushes_delete_and_prunes_stale() {
+        let base = std::env::temp_dir().join(format!("gitjar-rdel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let server = base.join("server.git");
+        let work = base.join("work");
+        std::fs::create_dir_all(&base).unwrap();
+        run(&base, &["init", "--bare", "-q", "-b", "main", server.to_str().unwrap()]).unwrap();
+        run(&base, &["clone", "-q", server.to_str().unwrap(), work.to_str().unwrap()]).unwrap();
+        for a in [&["config", "user.email", "t@t"][..], &["config", "user.name", "t"], &["commit", "-q", "--allow-empty", "-m", "one"], &["push", "-q", "origin", "HEAD:main", "HEAD:feat", "HEAD:gone"]] {
+            run(&work, a).unwrap();
+        }
+        run(&work, &["fetch", "-q"]).unwrap();
+        delete_remote_branch(&work, "origin", "feat", &[]).unwrap();
+        assert!(run(&server, &["branch", "--list", "feat"]).unwrap().trim().is_empty());
+        assert!(run(&work, &["branch", "-r", "--list", "origin/feat"]).unwrap().trim().is_empty());
+        // Deleted on the server by someone else: just prune the local copy.
+        run(&server, &["branch", "-D", "gone"]).unwrap();
+        // (A local bare repo accepts the delete with a warning; GitHub
+        // refuses with "remote ref does not exist". Either way it's pruned.)
+        delete_remote_branch(&work, "origin", "gone", &[]).unwrap();
+        assert!(run(&work, &["branch", "-r", "--list", "origin/gone"]).unwrap().trim().is_empty());
+        assert!(delete_remote_branch(&work, "nope", "main", &[]).is_err());
+        assert!(delete_remote_branch(&work, "origin", "-x", &[]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
