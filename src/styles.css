@@ -833,3 +833,33 @@ label.check input { width: 15px; height: 15px; margin: 0; accent-color: var(--ac
 .toast { display: flex; align-items: center; gap: 12px; }
 .toast-undo { display: inline-flex; align-items: center; gap: 5px; border: 0; background: var(--accent-bg); color: var(--accent-2); border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .toast-undo:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 25%, transparent); }
+
+/* New repository / Publish dialog */
+.modal.new-repo { width: min(560px, 100%); gap: 14px; }
+.new-repo select { background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; color: var(--text); min-width: 0; width: 100%; }
+.new-repo select:disabled, .new-repo input:disabled { opacity: 0.7; }
+.nr-grid { display: grid; grid-template-columns: 96px 1fr; gap: 10px 12px; align-items: center; }
+.nr-label { color: var(--muted); font-size: 12px; }
+.nr-account { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.nr-icon { display: inline-flex; flex: none; color: var(--text-2); }
+.nr-err { margin: 4px 0 0; }
+.nr-seg { align-self: flex-start; }
+.nr-seg button:disabled { cursor: default; opacity: 0.6; }
+.nr-section { display: flex; align-items: center; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.nr-section > .nr-label { width: 96px; flex: none; }
+.nr-section.col { flex-direction: column; align-items: stretch; gap: 8px; }
+.nr-section.col > .nr-label { width: auto; }
+.nr-section p { margin: 0; line-height: 1.45; }
+.nr-init { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.nr-init select { width: auto; flex: 1; min-width: 150px; }
+.nr-local { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
+.nr-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+.nr-remote { width: 140px; flex: none; }
+.nr-foot { align-items: center; }
+.nr-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new-repo .spacer { flex: 1; }
+.new-repo a.btn { text-decoration: none; }
+@media (max-width: 520px) {
+  .nr-grid { grid-template-columns: 1fr; gap: 6px; }
+  .nr-section { flex-direction: column; align-items: stretch; }
+}

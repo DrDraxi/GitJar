@@ -14,6 +14,7 @@ import { GithubSignIn } from './GithubSignIn';
 import { KIND_ICON } from './AddConnection';
 import { IconBranch, IconKey, IconPencil, IconPlus, IconRefresh, IconSearch, IconTrash } from './icons';
 import { routeFor } from './routes';
+import { NewRepoDialog } from './NewRepoDialog';
 
 const SHOWN = 24;
 const cache = new Map<string, { token: string; repos: RemoteRepo[] }>();
@@ -42,6 +43,7 @@ export function ConnectionPanel({ conn }: { conn: Connection }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [installUrl, setInstallUrl] = useState<string | null>(null);
   const [openInput, setOpenInput] = useState('');
+  const [creating, setCreating] = useState(false);
   const acct = authOf(conn);
   const name = connectionName(conn);
 
@@ -152,6 +154,11 @@ export function ConnectionPanel({ conn }: { conn: Connection }) {
           {canList && (
             <button className="icon-btn" onClick={() => load(true)} disabled={loading} title="Load the list again">
               <IconRefresh size={15} className={loading ? 'spin' : ''} />
+            </button>
+          )}
+          {acct.auth !== 'none' && (
+            <button className="btn small" title={`Create a repository on ${conn.kind === 'github' ? 'GitHub' : conn.host}`} onClick={() => setCreating(true)}>
+              <IconPlus size={13} /> New repository
             </button>
           )}
           <button className="icon-btn" title="Rename" onClick={() => setRenaming(conn.label || '')}><IconPencil size={15} /></button>
@@ -279,6 +286,9 @@ export function ConnectionPanel({ conn }: { conn: Connection }) {
             </p>
           )}
         </>
+      )}
+      {creating && (
+        <NewRepoDialog connId={conn.id} onClose={() => setCreating(false)} onCreated={() => { cache.delete(conn.id); load(true); }} />
       )}
     </section>
   );
