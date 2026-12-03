@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { Ref, RepoInfo, Stash, Submodule } from '../types';
 import { timeAgo } from '../lib/format';
+import type { PullRequest } from '../lib/pulls';
 import { IconBranch, IconCheck, IconChevron, IconCloud, IconExternal, IconFetch, IconLaptop, IconSearch, IconStash, IconSubmodule, IconTag } from './icons';
 
 const SUB_STATE: Record<Submodule['state'], { label: string; hint: string } | null> = {
@@ -33,7 +34,7 @@ function Section({ title, count, icon, defaultOpen = true, extra, children }: {
 
 export function Sidebar({
   repo, filter, setFilter, onJump, onCheckout, branchUrl, selectedSha, submoduleRoute, onUpdateSubmodules, busy,
-  stashes, onRefMenu, onStashOpen, onStashMenu,
+  stashes, onRefMenu, onStashOpen, onStashMenu, pullFor, onShowPull,
 }: {
   repo: RepoInfo;
   filter: string;
@@ -51,6 +52,9 @@ export function Sidebar({
   onRefMenu?: (e: React.MouseEvent, ref: Ref) => void;
   onStashOpen?: (s: Stash) => void;
   onStashMenu?: (e: React.MouseEvent, s: Stash) => void;
+  /** The open pull request for a branch, if any. */
+  pullFor?: (ref: Ref) => PullRequest | undefined;
+  onShowPull?: (n: number) => void;
 }) {
   const f = filter.trim().toLowerCase();
   const visible = (r: Ref) => !f || r.name.toLowerCase().includes(f);
@@ -74,7 +78,9 @@ export function Sidebar({
 
   const isLocal = repo.kind === 'local';
 
-  const item = (r: Ref, label = r.name) => (
+  const item = (r: Ref, label = r.name) => {
+    const pr = pullFor?.(r);
+    return (
     <li key={r.kind + r.name}>
       <div
         className={'side-item' + (r.isHead ? ' head' : '') + (selectedSha === r.sha ? ' current' : '')}
@@ -89,6 +95,19 @@ export function Sidebar({
         {!!r.ahead && <span className="track up" title={`${r.ahead} commit(s) to push`}>↑{r.ahead}</span>}
         {!!r.behind && <span className="track down" title={`${r.behind} commit(s) to pull`}>↓{r.behind}</span>}
         {r.gone && <span className="track gone" title="Upstream branch was deleted">gone</span>}
+        {pr && (
+          <button
+            className={'side-pr' + (pr.draft ? ' draft' : '')}
+            title={`#${pr.number} ${pr.title}\n${pr.draft ? 'Draft pull request' : 'Open pull request'} into ${pr.base}. Click to show it.`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onShowPull?.(pr.number);
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            #{pr.number}
+          </button>
+        )}
         {branchUrl?.(r) && (
           <a className="side-ext" href={branchUrl(r)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} title="Open on the web">
             <IconExternal size={13} />
@@ -96,7 +115,8 @@ export function Sidebar({
         )}
       </div>
     </li>
-  );
+    );
+  };
 
   const submodules = repo.submodules ?? [];
   const shownSubs = submodules.filter((s) => !f || s.path.toLowerCase().includes(f) || s.name.toLowerCase().includes(f));

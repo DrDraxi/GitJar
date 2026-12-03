@@ -231,6 +231,15 @@ function localOps(path: string, remotes: () => { name: string; url: string }[]):
       const creds = await remoteCredentials(remotes());
       await call('fetch', { path, quiet: true, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
     },
+    async pushBranch(remote, branch) {
+      const creds = await remoteCredentials(remotes());
+      try {
+        const r = await call<{ output: string; used: number | null }>('push-branch', { path, remote, branch, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
+        return { output: r.output, via: usedLabel(creds, r.used) };
+      } catch (e: any) {
+        throw new Error(explainRemoteError('push', e.message || String(e), creds));
+      }
+    },
     lastMessage: async () => (await call<{ message: string }>('last-message', { path })).message,
     resolve: async (paths, how) => void (await run('resolve', { paths, how })),
     ignore: (file) => run('ignore', { file }),
