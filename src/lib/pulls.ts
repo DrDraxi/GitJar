@@ -134,16 +134,16 @@ export function pullHostFor(kind: RepoInfo['kind'], key: string, repo?: RepoInfo
 
 // ------------------------------------------------------------------ requests
 
-class PullError extends Error {}
+export class PullError extends Error {}
 
-type Req = <T>(method: string, path: string, body?: unknown, opts?: { text?: boolean }) => Promise<T>;
+export type Req = <T>(method: string, path: string, body?: unknown, opts?: { text?: boolean }) => Promise<T>;
 
 /**
  * A REST client for one repo: every token for the server, best first. Reads
  * move on when a token gets 401 / 404, writes also on 403 (a read-only token
  * or a GitHub App without that permission), so a gh login can step in.
  */
-function client(kind: 'github' | 'gitea', host: string, owner: string, explain: (res: Response, msg: string, auth: ResolvedToken, write: boolean) => string): Req {
+export function client(kind: 'github' | 'gitea', host: string, owner: string, explain: (res: Response, msg: string, auth: ResolvedToken, write: boolean) => string): Req {
   let preferred: string | null = null;
   const api = kind === 'github' ? 'https://api.github.com' : `https://${host}/api/v1`;
   return async function req<T>(method: string, path: string, body?: unknown, opts: { text?: boolean } = {}): Promise<T> {

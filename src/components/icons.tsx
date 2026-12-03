@@ -57,3 +57,5 @@ export const IconCommand = make(<path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a
 export const IconPull = make(<><circle cx="6" cy="5" r="2.2" /><circle cx="6" cy="19" r="2.2" /><circle cx="18" cy="19" r="2.2" /><path d="M6 7.2v9.6M18 16.8V10a3 3 0 0 0-3-3h-4.5" /><path d="m13 4.5-2.5 2.5 2.5 2.5" /></>);
 export const IconComment = make(<path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 3.5V16H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" />);
 export const IconDot = make(<circle cx="12" cy="12" r="4" />);
+// A circle with a dot: an issue.
+export const IconIssue = make(<><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="1.6" fill="currentColor" /></>);
