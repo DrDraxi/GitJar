@@ -80,6 +80,8 @@ pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
         "ls-files" => Ok(json!({ "output": wt::list_files(&repo()?) })),
         "pull" => to_json(git::pull(&repo()?, &remote_auths(args))?),
         "push" => to_json(git::push(&repo()?, &remote_auths(args))?),
+        "branch/delete-remote" => to_json(git::delete_remote_branch(&repo()?, s(args, "remote")?, s(args, "branch")?, &remote_auths(args))?),
+        "push-branch" => to_json(git::push_branch(&repo()?, s(args, "remote")?, s(args, "branch")?, &remote_auths(args))?),
         "publish" => to_json(git::publish(&repo()?, s(args, "url")?, opt(args, "remote"), &remote_auths(args))?),
         "remote-access" => to_json(git::remote_access(&repo()?, &remote_auths(args), args.get("quiet").and_then(Value::as_bool).unwrap_or(false))?),
         "remote/set-url" => out(git::remote_set_url(&repo()?, s(args, "name")?, s(args, "url")?)),

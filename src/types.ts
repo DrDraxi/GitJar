@@ -172,6 +172,8 @@ export interface LocalOps {
   fileHistory(file: string): Promise<Commit[]>;
   /** Every tracked file. */
   listFiles(): Promise<string[]>;
+  /** Publish a local branch to a remote and track it (git push -u). */
+  pushBranch(remote: string, branch: string): Promise<{ output: string; via?: string }>;
   /** A fetch that never shows a login prompt (background refresh). */
   fetchQuiet(): Promise<void>;
 }
@@ -185,6 +187,12 @@ export interface Provider {
   checkout?(ref: Ref): Promise<void>;
   /** `via` names the sign-in git used, when GitJar offered one. */
   action?(name: 'fetch' | 'pull' | 'push' | 'submodule-update'): Promise<{ output: string; via?: string }>;
+  /**
+   * Delete a branch on the server. Local repos take a remote-tracking name
+   * ("origin/feature") and push the delete; hosted repos take the branch name
+   * and use the server's API. `via` names the sign-in that did it.
+   */
+  deleteRemoteBranch?(name: string): Promise<{ via?: string }>;
   /** Local repos: can each remote be pulled from and pushed to, and how to fix it if not. */
   /** quiet: a background check that must not pop up login windows. */
   checkAccess?(opts?: { quiet?: boolean }): Promise<import('./lib/remoteAccess').AccessReport[]>;

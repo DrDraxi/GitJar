@@ -128,6 +128,22 @@ export function localProvider(path: string): Provider {
       }
     },
 
+    async deleteRemoteBranch(name) {
+      // "origin/feature/x": the longest remote name that prefixes it wins.
+      const remote = [...remotes].sort((a, b) => b.name.length - a.name.length).find((r) => name.startsWith(r.name + '/'));
+      if (!remote) throw new Error(`${name} doesn't belong to a remote of this repo`);
+      const branch = name.slice(remote.name.length + 1);
+      const creds = await remoteCredentials(remotes);
+      try {
+        const r = await call<{ output: string; used: number | null }>('branch/delete-remote', {
+          path, remote: remote.name, branch, remotes: creds.map(({ url, auths }) => ({ url, auths })),
+        });
+        return { via: /already gone/.test(r.output) ? undefined : usedLabel(creds, r.used) };
+      } catch (e: any) {
+        throw new Error(explainRemoteError('push', e.message || String(e), creds));
+      }
+    },
+
     checkAccess(opts) {
       return checkAccess(path, remotes, opts);
     },
@@ -214,6 +230,15 @@ function localOps(path: string, remotes: () => { name: string; url: string }[]):
     async fetchQuiet() {
       const creds = await remoteCredentials(remotes());
       await call('fetch', { path, quiet: true, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
+    },
+    async pushBranch(remote, branch) {
+      const creds = await remoteCredentials(remotes());
+      try {
+        const r = await call<{ output: string; used: number | null }>('push-branch', { path, remote, branch, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
+        return { output: r.output, via: usedLabel(creds, r.used) };
+      } catch (e: any) {
+        throw new Error(explainRemoteError('push', e.message || String(e), creds));
+      }
     },
     lastMessage: async () => (await call<{ message: string }>('last-message', { path })).message,
     resolve: async (paths, how) => void (await run('resolve', { paths, how })),

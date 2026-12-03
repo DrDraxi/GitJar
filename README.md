@@ -110,6 +110,16 @@ Tokens are optional, and a GitHub sign-in replaces them. Each token is its own c
 - Remotes with an SSH address (`git@host:owner/repo.git`, `ssh://…`) always use your SSH keys; GitJar never sends them a token.
 - **Check access** (the key button next to Push, and it opens by itself when a fetch, pull or push is refused) asks each remote whether it can be read (`git ls-remote`) and pushed to (a dry-run push, nothing is sent), with each of GitJar's sign-ins and then the computer's own login. For what doesn't work it suggests fixes for that server: the GitJar GitHub app's permissions or installation, a token's scopes on GitHub, GitLab or Gitea / Forgejo, `gh auth refresh`, SSH keys and host keys, or switching the remote between HTTPS and SSH (one click).
 
+## Pull requests
+
+GitHub and Gitea / Forgejo repos get a **Pull requests** tab next to History, both when browsing on the server and in a local clone whose remote (origin first) is on github.com or on a Gitea server you've added.
+
+- The list shows open, closed or all pull requests; the search box filters them. Branches with an open pull request get a `#123` chip in the sidebar.
+- The selected one shows its description, checks, whether it can be merged, the conversation (with a comment box), its commits (click to jump to one in History) and its files (diffs open in the middle).
+- **Merge** with any style the repo allows (merge commit, squash, rebase), optionally deleting the branch afterwards. **Close** and **Reopen**. In a clone, **Check out** the pull request's branch, and after a merge GitJar fetches so the base branch is current.
+- **New pull request** (toolbar, the branch right-click menu, or Ctrl+K) picks the branch and the base, suggests a title from the last commit, and can open it as a draft (Gitea: a "WIP:" title). In a clone, a branch that isn't on the server yet, or has unpushed commits, is pushed first (`git push -u`).
+- It uses the same connections as browsing. The GitJar GitHub app needs **Pull requests: Read and write** (and Contents: Read and write to merge); a fine-grained token needs the same. Gitea tokens need the *repository* write scope. Pull requests from forks are listed and can be merged, but not checked out.
+
 ## How it fits together
 
 ```

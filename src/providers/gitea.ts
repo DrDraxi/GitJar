@@ -3,6 +3,7 @@ import { parseGitDiff } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
 import { resolveTokens } from '../lib/connections';
 import { basicAuth } from '../lib/clone';
+import { deleteBranchViaApi, encodeBranchPath } from '../lib/branchDelete';
 
 // Gitea and Forgejo (Codeberg) share the same /api/v1 REST API.
 export const DEFAULT_GITEA_HOST = 'codeberg.org';
@@ -101,6 +102,18 @@ export function giteaProvider(host: string, owner: string, repo: string): Provid
 
   return {
     kind: 'gitea',
+
+    async deleteRemoteBranch(name) {
+      return deleteBranchViaApi({
+        tokens: await resolveTokens('gitea', host, owner),
+        preferred,
+        url: `${api}/branches/${encodeBranchPath(name)}`,
+        headers: (t) => ({ Authorization: `token ${t}` }),
+        server: host,
+        branch: name,
+        writeHint: 'The token needs the write:repository scope, and its account needs write access to the repo.',
+      });
+    },
     key: `${host}/${owner}/${repo}`,
     async cloneSource() {
       const t = preferred ?? (await resolveTokens('gitea', host, owner))[0]?.token ?? '';
