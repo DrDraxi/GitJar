@@ -110,7 +110,7 @@ fn alive(s: &Stored) -> bool {
 
 /// Uses the system's TLS (SChannel on Windows), so certificates trusted by
 /// Windows (e.g. a company proxy's) work, and honours HTTPS_PROXY.
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     let mut b = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).user_agent(USER_AGENT).try_proxy_from_env(true);
     if let Ok(tls) = native_tls::TlsConnector::new() {
         b = b.tls_connector(std::sync::Arc::new(tls));
