@@ -3,6 +3,7 @@ import { clip, countLines, markSubmodule } from '../lib/diff';
 import { dateOrder } from '../lib/order';
 import { resolveTokens } from '../lib/connections';
 import { basicAuth } from '../lib/clone';
+import { deleteBranchViaApi } from '../lib/branchDelete';
 
 export const DEFAULT_GITLAB_HOST = 'gitlab.com';
 
@@ -66,6 +67,19 @@ export function gitlabProvider(host: string, projectPath: string): Provider {
 
   return {
     kind: 'gitlab',
+
+    async deleteRemoteBranch(name) {
+      return deleteBranchViaApi({
+        tokens: await resolveTokens('gitlab', host, projectPath.split('/')[0]),
+        preferred,
+        // GitLab wants the whole branch name encoded, slashes included.
+        url: `${api}/projects/${id}/repository/branches/${encodeURIComponent(name)}`,
+        headers: (t) => ({ 'PRIVATE-TOKEN': t }),
+        server: host,
+        branch: name,
+        writeHint: 'The token needs the api scope, and at least the Developer role on the project.',
+      });
+    },
     key: `${host}/${projectPath}`,
     async cloneSource() {
       const t = preferred ?? (await resolveTokens('gitlab', host, projectPath.split('/')[0]))[0]?.token ?? '';
