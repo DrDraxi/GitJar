@@ -748,6 +748,53 @@ pub fn delete_remote_branch(root: &Path, remote: &str, branch: &str, remotes: &[
     }
 }
 
+/// What publishing a local repo did: git's output, which offered sign-in it
+/// used, and the remote it pushed to.
+#[derive(Serialize)]
+pub struct Published {
+    pub output: String,
+    pub used: Option<usize>,
+    pub remote: String,
+}
+
+/// Publish a local repo to a repository just created on a server: add it as
+/// `remote` (unless a remote with that URL is already there) and push the
+/// current branch to it, setting it as the branch's upstream.
+pub fn publish(root: &Path, url: &str, remote: &str, remotes: &[RemoteAuth]) -> Result<Published> {
+    let url = url.trim();
+    if !(is_ssh_url(url) || https_origin(url).is_some()) || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(ApiError::bad("Only https:// and SSH addresses can be published to"));
+    }
+    if run_ok(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).trim().is_empty() {
+        return Err(ApiError::bad("This repository has no commits yet. Commit something first, then publish it."));
+    }
+    if run_ok(root, &["symbolic-ref", "--quiet", "HEAD"]).trim().is_empty() {
+        return Err(ApiError::bad("No branch is checked out. Check out a branch first, then publish it."));
+    }
+    let existing: Vec<(String, String)> = run_ok(root, &["remote", "-v"])
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            Some((it.next()?.to_string(), it.next()?.to_string()))
+        })
+        .collect();
+    let name = match existing.iter().find(|(_, u)| same_remote(u, url)) {
+        Some((n, _)) => n.clone(),
+        None => {
+            let name = assert_ref_name(remote.trim())?.to_string();
+            if existing.iter().any(|(n, _)| *n == name) {
+                return Err(ApiError::bad(format!(
+                    "This repository already has a remote called \"{name}\". Pick another name for the new one."
+                )));
+            }
+            run(root, &["remote", "add", "--", &name, url])?;
+            name
+        }
+    };
+    let out = run_remote(root, &["push", "-u", &name, "HEAD"], remotes, false)?;
+    Ok(Published { output: out.output, used: out.used, remote: name })
+}
+
 /// `git submodule update --init --recursive`: check out the commits the
 /// repo records, cloning submodules that aren't there yet.
 pub fn update_submodules(root: &Path) -> Result<String> {

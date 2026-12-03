@@ -12,6 +12,7 @@ import { DiffView, type Staging } from './DiffView';
 import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, type MenuState } from './Menu';
 import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
+import { NewRepoDialog } from './NewRepoDialog';
 import { CommandPalette, type Command } from './CommandPalette';
 import { FileInspector, type InspectTab } from './FileInspector';
 import { getPrefs, resolvedTheme, setPrefs, usePrefs } from '../lib/prefs';
@@ -728,6 +729,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   // Pull / push access: checked quietly in the background, shown as a light
   // next to Push. The popover opens on click, or by itself after a sign-in failure.
   const [access, setAccess] = useState<{ reason?: string } | null>(null);
+  const [publishing, setPublishing] = useState(false);
   const remotesKey = (data?.repo.remotes ?? []).map((r) => `${r.name} ${r.url}`).join('|');
   const [accessState, setAccessState] = useState<AccessState>(() => accessCache.get(provider.key) ?? { reports: null, checking: false });
   const accessRun = useRef(0);
@@ -998,6 +1000,11 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     if (ops) {
       add(A, 'branch', 'Create branch…', () => newBranch(data.repo.head?.sha ?? 'HEAD', headName), { icon: <IconBranch size={14} />, keywords: 'new' });
     }
+    if (ops) {
+      add(A, 'publish', remotesKey ? 'Publish to a new repository…' : 'Publish…', () => setPublishing(true), {
+        icon: <IconUp size={14} />, keywords: 'create new repository remote github gitlab gitea upload', hint: 'Create it on a connected account and push',
+      });
+    }
     if (provider.checkAccess && remotesKey) add(A, 'access', 'Check pull and push access', () => setAccess({}), { icon: <IconKey size={14} /> });
     if (pullHost) {
       add(A, 'pulls', view === 'pulls' ? 'Show history' : 'Show pull requests', () => setView(view === 'pulls' ? 'history' : 'pulls'), { icon: <IconPull size={14} />, keywords: 'pr pull request merge request', hint: openPulls?.length ? `${openPulls.length} open` : undefined });
@@ -1103,6 +1110,12 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           {query && <button className="clear" onClick={() => setQuery('')}>×</button>}
         </label>
         <div className="actions">
+          {ops && data && !data.repo.remotes?.length && (
+            <button className="btn primary" disabled={!!busy} onClick={() => setPublishing(true)}
+              title="This repository has no remote yet. Create one on GitHub, GitLab or Gitea and push this branch to it.">
+              <IconUp size={15} /> Publish
+            </button>
+          )}
           {provider.action && (
             <>
               <button className="btn" disabled={!!busy} onClick={() => runAction('fetch')}
@@ -1366,6 +1379,15 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         />
       )}
 
+      {publishing && data && (
+        <NewRepoDialog
+          publishPath={data.repo.fullName}
+          localName={data.repo.name}
+          localRemotes={data.repo.remotes}
+          onClose={() => setPublishing(false)}
+          onPublished={() => { toast('ok', 'Published'); load(true); }}
+        />
+      )}
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       {palette && active && <CommandPalette commands={commands} loadMore={ops ? loadFileCommands : undefined} onClose={() => setPalette(false)} />}
       <div className="toasts">
