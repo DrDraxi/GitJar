@@ -59,3 +59,9 @@ export const IconComment = make(<path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-
 export const IconDot = make(<circle cx="12" cy="12" r="4" />);
 // A circle with a dot: an issue.
 export const IconIssue = make(<><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="1.6" fill="currentColor" /></>);
+export const IconPlay = make(<path d="M7 5.5v13a.8.8 0 0 0 1.2.7l10.4-6.5a.8.8 0 0 0 0-1.4L8.2 4.8A.8.8 0 0 0 7 5.5z" />);
+export const IconStop = make(<rect x="6" y="6" width="12" height="12" rx="2" />);
+// A play button in a circle: CI / Actions.
+export const IconActions = make(<><circle cx="12" cy="12" r="9" /><path d="M10 8.5v7l5.5-3.5z" /></>);
+export const IconRocket = make(<><path d="M5 15c-1.5 1.3-2 4-2 6 2 0 4.7-.5 6-2" /><path d="M9 18 6 15c1.5-4.5 5.5-11 15-12-1 9.5-7.5 13.5-12 15z" /><circle cx="15" cy="9" r="1.6" /></>);
+export const IconClock = make(<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>);

@@ -95,6 +95,11 @@ pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
             }
             to_json(out)
         }
+        "actions-log" => {
+            let tokens: Vec<String> = args.get("tokens").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
+            let job = args.get("job").and_then(Value::as_u64).ok_or_else(|| ApiError::bad("Missing \"job\""))?;
+            crate::ci::job_log(s(args, "owner")?, s(args, "repo")?, job, &tokens)
+        }
         "cli-token" => Ok(crate::cli_token::cli_token(opt(args, "kind"), opt(args, "host"))),
         "github-auth/status" => Ok(crate::github_auth::status(opt(args, "account"))),
         "github-auth/migrate" => Ok(crate::github_auth::migrate()),

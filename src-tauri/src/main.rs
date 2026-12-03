@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod ci;
 mod cli_token;
 mod git;
 mod github_auth;

@@ -120,6 +120,16 @@ GitHub and Gitea / Forgejo repos get a **Pull requests** tab next to History, bo
 - **New pull request** (toolbar, the branch right-click menu, or Ctrl+K) picks the branch and the base, suggests a title from the last commit, and can open it as a draft (Gitea: a "WIP:" title). In a clone, a branch that isn't on the server yet, or has unpushed commits, is pushed first (`git push -u`).
 - It uses the same connections as browsing. The GitJar GitHub app needs **Pull requests: Read and write** (and Contents: Read and write to merge); a fine-grained token needs the same. Gitea tokens need the *repository* write scope. Pull requests from forks are listed and can be merged, but not checked out.
 
+## Actions (CI)
+
+Next to History and Pull requests there's an **Actions** tab, for GitHub Actions and Gitea / Forgejo Actions, on the server or in a clone (same remote matching as pull requests). The tab shows a light for the newest run on the checked-out branch.
+
+- **Runs**: filter by workflow, status and branch; the search box filters too. Running runs refresh by themselves. The selected run shows its jobs and steps (failed jobs open by themselves), **Re-run all**, **Re-run failed**, re-run one job, **Cancel**, **Delete**, its artifacts, and approve or reject a deployment that waits for review.
+- **Log** opens a job's log over the middle: collapsible groups, errors and warnings highlighted, the first error in view, Ctrl+F to find, timestamps on demand, copy. On GitHub the desktop app (and `--serve`) fetch logs through the backend, because the browser can't read GitHub's log storage.
+- **Workflows**: turn them on or off, see their recent runs, and **Run workflow** (also Ctrl+K) for workflows with a `workflow_dispatch` trigger. The form is built from the workflow file on the chosen branch: text, number, choice, boolean and environment inputs, required ones checked.
+- **Deployments** (GitHub): deployments per environment with their status history, the live one marked, a link to the deployed site, the environment's protection rules, and deleting old ones.
+- The GitJar GitHub app needs **Actions: Read and write**, **Deployments: Read and write** and **Environments: Read**; a classic token needs the `repo` and `workflow` scopes. Gitea 1.25+ lists runs, jobs and logs through its API; older Gitea and Forgejo show runs and jobs from their task list, with logs on the web. Neither can re-run or cancel through its API, so those buttons open the web page.
+
 ## How it fits together
 
 ```

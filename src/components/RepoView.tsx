@@ -22,10 +22,12 @@ import { PullCreateDialog } from './PullCreateDialog';
 import { issueHostFor } from '../lib/issues';
 import { IssuesView, useOpenIssues, type IssueFilter } from './IssuesView';
 import { IssueCreateDialog } from './IssueCreateDialog';
+import { actionsHostFor, type WorkflowRun } from '../lib/actions';
+import { ActionsView, RunStateIcon, type ActionsSection } from './ActionsView';
 import {
   IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
   IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp, IconFile, IconKey, IconCloud, IconLaptop, IconHome,
-  IconPull, IconIssue,
+  IconPull, IconIssue, IconActions, IconPlay,
 } from './icons';
 
 type Undo = { label?: string; run: () => Promise<unknown> };
@@ -148,8 +150,11 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const pendingFile = useRef<string | null>(null);
   const [lastFetch, setLastFetch] = useState(0);
   const panes = useLayout();
-  /** History (commit graph) or the repo's pull requests. */
-  const [view, setView] = useState<'history' | 'pulls' | 'issues'>('history');
+  /** History (commit graph), the repo's pull requests or issues, or its CI (Actions). */
+  const [view, setView] = useState<'history' | 'pulls' | 'issues' | 'actions'>('history');
+  const [actionsSection, setActionsSection] = useState<ActionsSection>('runs');
+  const [dispatchTick, setDispatchTick] = useState(0);
+  const [latestRuns, setLatestRuns] = useState<WorkflowRun[] | null>(null);
   const [pullFilter, setPullFilter] = useState<PullFilter>('open');
   const [pullSel, setPullSel] = useState<number | null>(null);
   const [openPulls, setOpenPulls] = useState<PullRequest[] | null>(null);
@@ -830,11 +835,44 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pullHostKey, active, pullsTick]);
   useEffect(() => {
-    if (!pullHost && view !== 'history') setView('history');
+    if (!pullHost && (view === 'pulls' || view === 'issues')) setView('history');
   }, [pullHost, view]);
   // Issues live next to the pull requests.
   const issueHost = useMemo(() => issueHostFor(pullHost), [pullHost]);
   const issues = useOpenIssues(issueHost, active);
+
+  // CI (GitHub Actions, Gitea / Forgejo Actions) lives where pull requests do.
+  const actionsHost = useMemo(
+    () => (data ? actionsHostFor(provider.kind, provider.key, data.repo) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [provider, !!data, remotesKey],
+  );
+  useEffect(() => {
+    if (!actionsHost && view === 'actions') setView('history');
+  }, [actionsHost, view]);
+  // The newest runs, for the light on the Actions switch; the view keeps it fresh once open.
+  useEffect(() => {
+    setLatestRuns(null);
+    if (!actionsHost || !active) return;
+    let cancelled = false;
+    actionsHost.runs({}, 1).then((r) => !cancelled && setLatestRuns(r.runs)).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionsHost, active, pullsTick]);
+  /** Branch names on the server, for the Actions filters and "Run workflow". */
+  const serverBranches = useMemo(() => {
+    const refs = data?.repo.refs ?? [];
+    if (provider.kind !== 'local') return refs.filter((r) => r.kind !== 'tag').map((r) => r.name);
+    const pre = actionsHost?.remote ? actionsHost.remote + '/' : null;
+    return pre ? refs.filter((r) => r.kind === 'remote' && r.name.startsWith(pre) && r.name !== pre + 'HEAD').map((r) => r.name.slice(pre.length)) : [];
+  }, [data, provider.kind, actionsHost]);
+  /** The run that says how the checked-out (or default) branch is doing. */
+  const branchRun = useMemo(() => {
+    const head = data?.repo.head?.branch || data?.repo.defaultBranch;
+    return latestRuns?.find((r) => r.branch === head) ?? latestRuns?.[0];
+  }, [latestRuns, data]);
 
   /** The open pull request whose branch this is. */
   const pullByRef = useMemo(() => {
@@ -1014,6 +1052,11 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       add(A, 'issues', view === 'issues' ? 'Show history' : 'Show issues', () => setView(view === 'issues' ? 'history' : 'issues'), { icon: <IconIssue size={14} />, keywords: 'issue bug ticket', hint: issues.list?.length ? `${issues.list.length} open` : undefined });
       add(A, 'newissue', 'New issue…', () => setCreateIssue(true), { icon: <IconPlus size={14} />, keywords: 'issue bug report create open' });
     }
+    if (actionsHost) {
+      add(A, 'actions', view === 'actions' ? 'Show history' : 'Show Actions (workflow runs)', () => setView(view === 'actions' ? 'history' : 'actions'), { icon: <IconActions size={14} />, keywords: 'ci actions workflow runs builds jobs logs' });
+      add(A, 'dispatch', 'Run workflow…', () => (setView('actions'), setDispatchTick((t) => t + 1)), { icon: <IconPlay size={14} />, keywords: 'ci actions workflow_dispatch trigger start' });
+      if (actionsHost.can.deployments) add(A, 'deployments', 'Show deployments', () => (setView('actions'), setActionsSection('deployments')), { icon: <IconActions size={14} />, keywords: 'environments deploy release' });
+    }
     add(A, 'reload', 'Reload', () => load(true), { icon: <IconRefresh size={14} />, keywords: 'refresh' });
     const web = data.repo.webUrl;
     if (web) add(A, 'web', 'Open on the web', () => window.open(web, '_blank'), { icon: <IconExternal size={14} /> });
@@ -1050,7 +1093,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       }
     }
     return list;
-  }, [data, wc, provider, ops, prefs, remotesKey, headRef, pullHost, view, openPulls, issueHost, issues.list]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, wc, provider, ops, prefs, remotesKey, headRef, pullHost, view, openPulls, issueHost, issues.list, actionsHost]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Every tracked file: opens its blame / history.
   const loadFileCommands = useCallback(async (): Promise<Command[]> => {
@@ -1088,17 +1131,26 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               {opTitle(wc.state)}
             </button>
           )}
-          {pullHost && (
+          {(pullHost || actionsHost) && (
             <div className="seg small view-seg" role="tablist">
               <button className={view === 'history' ? 'on' : ''} onClick={() => setView('history')} title="Commit history">History</button>
-              <button className={view === 'pulls' ? 'on' : ''} onClick={() => setView('pulls')} title={`Pull requests on ${pullHost.label}${pullsError ? `\n${pullsError}` : ''}`}>
-                <IconPull size={13} /> Pull requests
-                {!!openPulls?.length && <span className="seg-count">{openPulls.length}{openPulls.length >= 100 ? '+' : ''}</span>}
-              </button>
+              {pullHost && (
+                <button className={view === 'pulls' ? 'on' : ''} onClick={() => setView('pulls')} title={`Pull requests on ${pullHost.label}${pullsError ? `\n${pullsError}` : ''}`}>
+                  <IconPull size={13} /> Pull requests
+                  {!!openPulls?.length && <span className="seg-count">{openPulls.length}{openPulls.length >= 100 ? '+' : ''}</span>}
+                </button>
+              )}
               {issueHost && (
                 <button className={view === 'issues' ? 'on' : ''} onClick={() => setView('issues')} title={`Issues on ${issueHost.label}${issues.error ? `\n${issues.error}` : ''}`}>
                   <IconIssue size={13} /> Issues
                   {!!issues.list?.length && <span className="seg-count">{issues.list.length}{issues.list.length >= 300 ? '+' : ''}</span>}
+                </button>
+              )}
+              {actionsHost && (
+                <button className={view === 'actions' ? 'on' : ''} onClick={() => setView('actions')}
+                  title={`Workflow runs on ${actionsHost.label}${branchRun ? `\nLatest on ${branchRun.branch}: ${branchRun.name} #${branchRun.number}, ${branchRun.state}` : ''}`}>
+                  <IconActions size={13} /> Actions
+                  {branchRun && <RunStateIcon state={branchRun.state} size={12} />}
                 </button>
               )}
             </div>
@@ -1106,7 +1158,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         </div>
         <label className="search">
           <IconSearch size={14} />
-          <input ref={searchRef} placeholder={view === 'pulls' ? 'Search pull requests…' : view === 'issues' ? 'Search issues…' : 'Search commits, authors, ids…'} value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input ref={searchRef} placeholder={view === 'pulls' ? 'Search pull requests…' : view === 'issues' ? 'Search issues…' : view === 'actions' ? (actionsSection === 'deployments' ? 'Search deployments…' : actionsSection === 'workflows' ? 'Search workflows…' : 'Search runs…') : 'Search commits, authors, ids…'} value={query} onChange={(e) => setQuery(e.target.value)} />
           {query && <button className="clear" onClick={() => setQuery('')}>×</button>}
         </label>
         <div className="actions">
@@ -1222,6 +1274,26 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               toast={toast}
               onNew={() => setCreateIssue(true)}
               onChanged={issues.reload}
+            />
+          ) : view === 'actions' && actionsHost ? (
+            <ActionsView
+              host={actionsHost}
+              active={active && !palette}
+              query={query}
+              toast={toast}
+              branches={serverBranches}
+              defaultBranch={data.repo.defaultBranch || data.repo.refs.find((r) => r.isDefault)?.name}
+              section={actionsSection}
+              setSection={setActionsSection}
+              dispatchTick={dispatchTick}
+              onShowCommit={(sha) => {
+                if (!layout.index.has(sha)) return false;
+                setView('history');
+                jump(sha);
+                return true;
+              }}
+              onShowPull={pullHost ? showPull : undefined}
+              onRunsChanged={setLatestRuns}
             />
           ) : view === 'pulls' && pullHost ? (
             <PullsView
