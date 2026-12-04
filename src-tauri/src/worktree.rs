@@ -5,6 +5,7 @@
 
 use crate::git::{assert_ref_name, assert_sha, non_empty, run, run_input, run_ok, ApiError, Result};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 const US: char = '\x1f';
@@ -143,7 +144,7 @@ pub fn working_copy(root: &Path) -> Result<WorkingCopy> {
         files.push(StatusEntry { path: rec[3..].to_string(), old_path, index: x.into(), worktree: y.into() });
     }
     let has_head = !run_ok(root, &["rev-parse", "-q", "--verify", "HEAD"]).trim().is_empty();
-    let conflicted: Vec<&str> = files.iter().filter(|f| is_conflict(&f.index, &f.worktree)).map(|f| f.path.as_str()).collect();
+    let conflicted: Vec<String> = files.iter().filter(|f| is_conflict(&f.index, &f.worktree)).map(|f| f.path.clone()).collect();
     let untracked: Vec<&str> = files.iter().filter(|f| f.index == "?").map(|f| f.path.as_str()).collect();
 
     let diff = ["diff", "-M", "--no-ext-diff", "--no-color", "--submodule=short"];
@@ -159,9 +160,8 @@ pub fn working_copy(root: &Path) -> Result<WorkingCopy> {
                 return String::new();
             }
             let mut args = diff.to_vec();
-            args.extend(["HEAD", "--"]);
-            args.extend(conflicted.iter().copied());
-            run_ok(root, &args)
+            args.push("HEAD");
+            run_ok_batched(root, args, &conflicted)
         });
         (a.join().unwrap_or_default(), b.join().unwrap_or_default(), c.join().unwrap_or_default())
     });
@@ -211,6 +211,60 @@ fn with_paths<'a>(mut args: Vec<&'a str>, paths: &'a [String]) -> Vec<&'a str> {
     args
 }
 
+/// Windows caps a whole command line at 32,767 characters, and a big
+/// "Discard all" easily lists more than that in file names ("The filename or
+/// extension is too long", os error 206). Paths therefore never go on the
+/// command line in bulk: git reads them from stdin where it can, and
+/// otherwise runs once per batch of paths that stays well under the limit.
+const MAX_PATH_CHARS: usize = 16_000;
+
+/// Split `paths` into batches whose command-line length stays under the cap.
+fn batches(paths: &[String]) -> Vec<&[String]> {
+    let mut out = Vec::new();
+    let (mut start, mut len) = (0, 0);
+    for (i, p) in paths.iter().enumerate() {
+        // Room for a space, quotes and escaped characters.
+        let n = p.len() + 3 + p.matches(['"', '\\']).count();
+        if i > start && len + n > MAX_PATH_CHARS {
+            out.push(&paths[start..i]);
+            start = i;
+            len = 0;
+        }
+        len += n;
+    }
+    if start < paths.len() {
+        out.push(&paths[start..]);
+    }
+    out
+}
+
+/// For commands that take `--pathspec-from-file` (add, checkout, reset, rm,
+/// stash push): one git call, the paths fed on stdin.
+fn run_pathspec(root: &Path, mut args: Vec<&str>, paths: &[String]) -> Result<String> {
+    args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    let mut input = String::with_capacity(paths.iter().map(|p| p.len() + 1).sum());
+    for p in paths {
+        input.push_str(p);
+        input.push('\0');
+    }
+    run_input(root, &args, &input)
+}
+
+/// For commands without `--pathspec-from-file` (clean, ls-files, ls-tree,
+/// diff): run once per batch of paths, joining the output.
+fn run_batched(root: &Path, args: Vec<&str>, paths: &[String]) -> Result<String> {
+    let mut out = String::new();
+    for b in batches(paths) {
+        out.push_str(&run(root, &with_paths(args.clone(), b))?);
+    }
+    Ok(out)
+}
+
+/// `run_batched` for lookups: a failing batch adds nothing.
+fn run_ok_batched(root: &Path, args: Vec<&str>, paths: &[String]) -> String {
+    batches(paths).into_iter().map(|b| run_ok(root, &with_paths(args.clone(), b))).collect()
+}
+
 fn need_paths(paths: &[String]) -> Result<()> {
     if paths.is_empty() || paths.iter().any(|p| p.is_empty()) {
         return Err(ApiError::bad("No files given"));
@@ -223,7 +277,7 @@ pub fn stage(root: &Path, paths: &[String]) -> Result<String> {
     if paths.is_empty() {
         return run(root, &["add", "-A"]);
     }
-    run(root, &with_paths(vec!["add", "-A"], paths))
+    run_pathspec(root, vec!["add", "-A"], paths)
 }
 
 /// Take files out of the index again, keeping your edits. No paths = everything.
@@ -232,10 +286,10 @@ pub fn unstage(root: &Path, paths: &[String]) -> Result<String> {
     let all = [".".to_string()];
     let paths = if paths.is_empty() { &all[..] } else { paths };
     if has_head {
-        run(root, &with_paths(vec!["reset", "-q", "HEAD"], paths))
+        run_pathspec(root, vec!["reset", "-q", "HEAD"], paths)
     } else {
         // Before the first commit there's nothing to reset to.
-        run(root, &with_paths(vec!["rm", "-r", "-q", "--cached", "--ignore-unmatch"], paths))
+        run_pathspec(root, vec!["rm", "-r", "-q", "--cached", "--ignore-unmatch"], paths)
     }
 }
 
@@ -250,32 +304,34 @@ fn split_list(out: &str) -> Vec<String> {
 ///   have are removed.
 pub fn discard(root: &Path, paths: &[String], worktree_only: bool) -> Result<String> {
     need_paths(paths)?;
-    let untracked = split_list(&run_ok(root, &with_paths(vec!["ls-files", "-z", "--others", "--exclude-standard"], paths)));
-    let tracked: Vec<String> = paths.iter().filter(|p| !untracked.contains(p)).cloned().collect();
+    let untracked = split_list(&run_ok_batched(root, vec!["ls-files", "-z", "--others", "--exclude-standard"], paths));
+    let untracked_set: HashSet<&str> = untracked.iter().map(String::as_str).collect();
+    let tracked: Vec<String> = paths.iter().filter(|p| !untracked_set.contains(p.as_str())).cloned().collect();
 
     if !tracked.is_empty() {
         if worktree_only {
             // Only files the index knows; a file staged as deleted has nothing to restore.
-            let known = split_list(&run_ok(root, &with_paths(vec!["ls-files", "-z"], &tracked)));
+            let known = split_list(&run_ok_batched(root, vec!["ls-files", "-z"], &tracked));
             if !known.is_empty() {
-                run(root, &with_paths(vec!["checkout", "-q"], &known))?;
+                run_pathspec(root, vec!["checkout", "-q"], &known)?;
             }
         } else {
             let has_head = !run_ok(root, &["rev-parse", "-q", "--verify", "HEAD"]).trim().is_empty();
-            let in_head = if has_head { split_list(&run_ok(root, &with_paths(vec!["ls-tree", "-r", "-z", "--name-only", "HEAD"], &tracked))) } else { vec![] };
-            let added: Vec<String> = tracked.iter().filter(|p| !in_head.contains(p)).cloned().collect();
+            let in_head = if has_head { split_list(&run_ok_batched(root, vec!["ls-tree", "-r", "-z", "--name-only", "HEAD"], &tracked)) } else { vec![] };
+            let in_head_set: HashSet<&str> = in_head.iter().map(String::as_str).collect();
+            let added: Vec<String> = tracked.iter().filter(|p| !in_head_set.contains(p.as_str())).cloned().collect();
             if !in_head.is_empty() {
-                run(root, &with_paths(vec!["checkout", "-q", "HEAD"], &in_head))?;
+                run_pathspec(root, vec!["checkout", "-q", "HEAD"], &in_head)?;
             }
             if !added.is_empty() {
                 // New in the index only: unstage, then delete like an untracked file.
-                run(root, &with_paths(vec!["rm", "-q", "-r", "-f", "--cached", "--ignore-unmatch"], &added))?;
-                run(root, &with_paths(vec!["clean", "-f", "-q"], &added))?;
+                run_pathspec(root, vec!["rm", "-q", "-r", "-f", "--cached", "--ignore-unmatch"], &added)?;
+                run_batched(root, vec!["clean", "-f", "-q"], &added)?;
             }
         }
     }
     if !untracked.is_empty() {
-        run(root, &with_paths(vec!["clean", "-f", "-q"], &untracked))?;
+        run_batched(root, vec!["clean", "-f", "-q"], &untracked)?;
     }
     Ok(format!("Discarded changes in {} file{}", paths.len(), if paths.len() == 1 { "" } else { "s" }))
 }
@@ -327,16 +383,20 @@ pub fn resolve(root: &Path, paths: &[String], how: &str) -> Result<String> {
     match how {
         "ours" | "theirs" => {
             let flag = if how == "ours" { "--ours" } else { "--theirs" };
-            // A side that deleted the file has nothing to check out: delete it.
+            // All at once; when that fails (a side that deleted a file has
+            // nothing to check out), file by file, deleting those.
+            if run_pathspec(root, vec!["checkout", flag], paths).is_ok() {
+                return run_pathspec(root, vec!["add", "-A"], paths);
+            }
             for p in paths {
                 let one = std::slice::from_ref(p);
                 if run(root, &with_paths(vec!["checkout", flag], one)).is_err() {
                     run(root, &with_paths(vec!["rm", "-q", "--ignore-unmatch"], one))?;
                 }
             }
-            run(root, &with_paths(vec!["add", "-A"], paths))
+            run_pathspec(root, vec!["add", "-A"], paths)
         }
-        "mark" => run(root, &with_paths(vec!["add", "-A"], paths)),
+        "mark" => run_pathspec(root, vec!["add", "-A"], paths),
         _ => Err(ApiError::bad("Unknown way to resolve")),
     }
 }
@@ -482,11 +542,91 @@ pub fn stash_push(root: &Path, message: &str, paths: &[String], keep_index: bool
     if !message.is_empty() {
         args.extend(["-m", message]);
     }
-    let out = if paths.is_empty() { run(root, &args)? } else { run(root, &with_paths(args, paths))? };
+    let out = if paths.is_empty() {
+        run(root, &args)?
+    } else {
+        // `git stash push <paths>` hands the paths on to `git add`, `git clean`
+        // and `git checkout` as arguments, so the command-line limit still
+        // applies inside git. Folders whose every change is picked are
+        // stashed as the folder instead of file by file.
+        let changed = changed_paths(root);
+        let specs = covering_pathspecs(paths, &changed);
+        if batches(&specs).len() > 1 {
+            return Err(ApiError::bad(format!(
+                "Too many separate files picked to stash ({}). Stash everything, or pick whole folders or fewer files.",
+                paths.len()
+            )));
+        }
+        run_pathspec(root, args, &specs)?
+    };
     if out.contains("No local changes to save") {
         return Err(ApiError::bad("No local changes to stash"));
     }
     Ok(out)
+}
+
+/// Every path `git status` reports as changed (both sides of a rename).
+fn changed_paths(root: &Path) -> Vec<String> {
+    let status = run_ok(root, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    let mut out = Vec::new();
+    let mut parts = status.split('\0');
+    while let Some(rec) = parts.next() {
+        if rec.len() < 4 {
+            continue;
+        }
+        out.push(rec[3..].to_string());
+        if matches!(&rec[0..1], "R" | "C") {
+            if let Some(old) = parts.next() {
+                out.push(old.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The shortest pathspec list that matches the same changes as `picked`:
+/// a folder (or "." for everything) replaces its files when every changed
+/// path under it was picked.
+fn covering_pathspecs(picked: &[String], changed: &[String]) -> Vec<String> {
+    use std::collections::HashMap;
+    let picked_set: HashSet<&str> = picked.iter().map(String::as_str).collect();
+    // Folder -> (changed paths under it, how many of those are picked). "" is the root.
+    let mut dirs: HashMap<&str, (usize, usize)> = HashMap::new();
+    for c in changed {
+        let hit = picked_set.contains(c.as_str()) as usize;
+        let mut d = c.as_str();
+        loop {
+            d = d.rfind('/').map_or("", |i| &d[..i]);
+            let e = dirs.entry(d).or_default();
+            e.0 += 1;
+            e.1 += hit;
+            if d.is_empty() {
+                break;
+            }
+        }
+    }
+    let covered = |d: &str| dirs.get(d).is_some_and(|&(all, hit)| all == hit);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for p in picked {
+        // Walk from the root down; the first fully picked folder wins.
+        let mut spec = None;
+        if covered("") {
+            spec = Some(".".to_string());
+        } else {
+            for (i, _) in p.match_indices('/') {
+                if covered(&p[..i]) {
+                    spec = Some(format!("{}/", &p[..i]));
+                    break;
+                }
+            }
+        }
+        let spec = spec.unwrap_or_else(|| p.clone());
+        if seen.insert(spec.clone()) {
+            out.push(spec);
+        }
+    }
+    out
 }
 
 pub fn stash_do(root: &Path, what: &str, name: &str) -> Result<String> {
@@ -725,5 +865,102 @@ mod tests {
         assert!(assert_stash("stash@{2}").is_ok());
         assert!(assert_stash("stash@{x}").is_err());
         assert!(assert_stash("--all").is_err());
+    }
+
+    #[test]
+    fn path_batches_fit_the_command_line() {
+        let paths: Vec<String> = (0..5000).map(|i| format!("dir \"{i}\"\\{}", "x".repeat(i % 200))).collect();
+        let b = batches(&paths);
+        assert!(b.len() > 1);
+        assert_eq!(b.iter().map(|b| b.len()).sum::<usize>(), paths.len());
+        for chunk in b {
+            // Worst-case quoting on Windows: quotes plus a backslash per escaped char.
+            let len: usize = chunk.iter().map(|p| p.len() + 3 + p.matches(['"', '\\']).count()).sum();
+            assert!(len <= MAX_PATH_CHARS);
+        }
+        let one = vec!["y".repeat(MAX_PATH_CHARS * 2)];
+        assert_eq!(batches(&one).len(), 1);
+        assert!(batches(&[]).is_empty());
+    }
+
+    #[test]
+    fn stash_pathspecs_collapse_to_folders() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let changed = v(&["a/1", "a/2", "a/b/3", "c/4", "c/5", "top"]);
+        assert_eq!(covering_pathspecs(&changed, &changed), v(&["."]));
+        assert_eq!(covering_pathspecs(&v(&["a/1", "a/2", "a/b/3", "c/4"]), &changed), v(&["a/", "c/4"]));
+        assert_eq!(covering_pathspecs(&v(&["a/b/3", "top"]), &changed), v(&["a/b/", "top"]));
+        assert_eq!(covering_pathspecs(&v(&["a/1"]), &changed), v(&["a/1"]));
+    }
+
+    /// Thousands of long paths: far past Windows' 32K command-line limit and
+    /// Linux's ARG_MAX, so every bulk operation must keep paths off the
+    /// command line.
+    #[test]
+    fn bulk_operations_on_thousands_of_long_paths() {
+        let dir = repo();
+        let n = 8000;
+        let long = "a-rather-long-folder-name-for-testing".repeat(2);
+        let name = |kind: &str, i: usize| format!("{long}/{kind}/{i:05}-{}-file name with spaces.txt", "z".repeat(60));
+        for kind in ["tracked", "new", "untracked"] {
+            fs::create_dir_all(dir.join(&long).join(kind)).unwrap();
+        }
+        let tracked: Vec<String> = (0..n).map(|i| name("tracked", i)).collect();
+        for p in &tracked {
+            fs::write(dir.join(p), "v1\n").unwrap();
+        }
+        stage(&dir, &[]).unwrap();
+        run(&dir, &["commit", "-q", "-m", "many"]).unwrap();
+        let staged_new: Vec<String> = (0..n / 2).map(|i| name("new", i)).collect();
+        let untracked: Vec<String> = (0..n / 2).map(|i| name("untracked", i)).collect();
+        let edit = |paths: &[String]| {
+            for p in paths {
+                fs::write(dir.join(p), "v2\n").unwrap();
+            }
+        };
+        edit(&tracked);
+        edit(&staged_new);
+        edit(&untracked);
+        let all: Vec<String> = tracked.iter().chain(&staged_new).chain(&untracked).cloned().collect();
+        let total: usize = all.iter().map(String::len).sum();
+        assert!(total > 2 * 1024 * 1024, "paths should not fit on any command line");
+        let status = |dir: &Path| run_ok(dir, &["status", "--porcelain", "--untracked-files=all"]);
+        let count = |pat: &str| status(&dir).lines().filter(|l| l.starts_with(pat)).count();
+
+        // Stage and unstage everything by name.
+        stage(&dir, &all).unwrap();
+        assert_eq!(count("M  "), n);
+        assert_eq!(count("A  "), n);
+        unstage(&dir, &all).unwrap();
+        assert_eq!(count(" M "), n);
+        assert_eq!(count("??"), n);
+
+        // Stash them by name, then bring them back.
+        stash_push(&dir, "bulk", &all, false).unwrap();
+        assert_eq!(status(&dir).trim(), "");
+        stash_do(&dir, "pop", "stash@{0}").unwrap();
+        assert_eq!(count(" M "), n);
+        // Only the edited tracked files: their folder is stashed as one.
+        stash_push(&dir, "tracked only", &tracked, false).unwrap();
+        assert_eq!(count(" M "), 0);
+        assert_eq!(count("??"), n);
+        stash_do(&dir, "pop", "stash@{0}").unwrap();
+        assert_eq!(count(" M "), n);
+
+        // Discard all, worktree only: edits and untracked files go, staged stays.
+        stage(&dir, &staged_new).unwrap();
+        discard(&dir, &all, true).unwrap();
+        assert_eq!(count("A  "), n / 2);
+        assert_eq!(status(&dir).lines().count(), n / 2);
+        assert!(!dir.join(&untracked[0]).exists());
+
+        // Discard all, everything: back to HEAD, new files deleted.
+        edit(&tracked);
+        edit(&untracked);
+        discard(&dir, &all, false).unwrap();
+        assert_eq!(status(&dir).trim(), "");
+        assert!(!dir.join(&staged_new[0]).exists());
+        assert_eq!(fs::read_to_string(dir.join(&tracked[n - 1])).unwrap(), "v1\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

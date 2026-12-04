@@ -43,8 +43,16 @@ pub fn quiet(program: &str) -> Command {
 fn git(cwd: &Path, args: &[&str]) -> Command {
     let mut c = quiet("git");
     c.current_dir(cwd)
-        .args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
+        // core.longpaths: Git for Windows otherwise fails on paths over 260
+        // characters (deep folders in big repos); other platforms ignore it.
+        .args(["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.longpaths=true"])
         .args(args)
+        // English messages whatever the system language: GitJar reads git's
+        // output (progress lines, "Authentication failed", "[gone]", "No
+        // local changes to save"), and git translates those on e.g. a Czech
+        // Windows. LANGUAGE only picks the message catalog; dates, paths and
+        // file encodings are untouched.
+        .env("LANGUAGE", "en")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         // Never wait on an editor nobody can see (merge/rebase/cherry-pick
