@@ -191,7 +191,8 @@ export interface Provider {
   getCommit(sha: string): Promise<CommitDetail>;
   checkout?(ref: Ref): Promise<void>;
   /** `via` names the sign-in git used, when GitJar offered one. */
-  action?(name: 'fetch' | 'pull' | 'push' | 'submodule-update'): Promise<{ output: string; via?: string }>;
+  /** `opId`: report live progress under this id (see lib/progress.ts). */
+  action?(name: 'fetch' | 'pull' | 'push' | 'submodule-update', opts?: { opId?: string }): Promise<{ output: string; via?: string }>;
   /**
    * Delete a branch on the server. Local repos take a remote-tracking name
    * ("origin/feature") and push the delete; hosted repos take the branch name

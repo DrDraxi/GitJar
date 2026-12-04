@@ -6,6 +6,7 @@ mod ci;
 mod cli_token;
 mod git;
 mod github_auth;
+mod progress;
 mod server;
 mod workspace;
 mod worktree;

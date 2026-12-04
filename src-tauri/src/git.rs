@@ -1,6 +1,7 @@
 //! Thin wrapper around the git CLI. Arguments are always passed as a list
 //! (never through a shell), so user input can't be used for injection.
 
+use crate::progress;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -555,6 +556,180 @@ fn run_cmd(mut cmd: Command) -> Result<String> {
     Ok(stdout)
 }
 
+/// Like `run_cmd`, but reports progress to `op` while git runs: git's
+/// `--progress` lines, Git LFS transfers and hooks (see `progress.rs`).
+/// Progress lines are kept out of the returned text and error message.
+fn run_live(mut cmd: Command, op: &progress::Op) -> Result<String> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tag = format!("{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst));
+    let tmp = std::env::temp_dir();
+    let lfs_file = tmp.join(format!("gitjar-lfs-{tag}.txt"));
+    let trace_file = tmp.join(format!("gitjar-trace-{tag}.json"));
+    cmd.env("GIT_LFS_PROGRESS", &lfs_file);
+    // git-lfs only prints "Uploading LFS objects: 40% (2/5), 12 MB | 3 MB/s"
+    // to a terminal unless asked; this file is buffered, those lines aren't.
+    cmd.env("GIT_LFS_FORCE_PROGRESS", "1");
+    // Leave someone's own trace2 setup alone.
+    let tracing = std::env::var_os("GIT_TRACE2_EVENT").is_none();
+    if tracing {
+        cmd.env("GIT_TRACE2_EVENT", &trace_file);
+    }
+    #[cfg(unix)]
+    {
+        // Its own process group, so Cancel stops git's helpers and hooks too.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
+    op.set_pid(Some(child.id()));
+
+    let stdout = child.stdout.take().expect("piped stdout");
+
+    // Follow the LFS and trace2 files while git appends to them.
+    let stop = AtomicBool::new(false);
+    let files = [(lfs_file.clone(), false), (trace_file.clone(), true)];
+    let (err_lines, status, stdout) = std::thread::scope(|scope| {
+        // stdout too: pull says "Updating a..b" / "Fast-forward" there, and
+        // git-lfs's pre-push hook its "Uploading LFS objects: 40%" lines.
+        let out_thread = scope.spawn(move || {
+            let mut text = String::new();
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            let take = |line: &mut Vec<u8>, text: &mut String| {
+                let s = String::from_utf8_lossy(line).into_owned();
+                if !op.feed_line(&s) {
+                    text.push_str(s.trim_end());
+                    text.push('\n');
+                }
+                line.clear();
+            };
+            loop {
+                let buf = match reader.fill_buf() {
+                    Ok(b) if b.is_empty() => break,
+                    Ok(b) => b,
+                    Err(_) => break,
+                };
+                let n = buf.len();
+                for &b in buf {
+                    if b == b'\r' || b == b'\n' {
+                        if !line.is_empty() {
+                            take(&mut line, &mut text);
+                        }
+                    } else {
+                        line.push(b);
+                    }
+                }
+                reader.consume(n);
+            }
+            if !line.is_empty() {
+                take(&mut line, &mut text);
+            }
+            text
+        });
+        let tail = scope.spawn(|| {
+            let mut pos = [0u64, 0u64];
+            let mut rest = [String::new(), String::new()];
+            loop {
+                let last = stop.load(Ordering::SeqCst);
+                for (i, (path, trace)) in files.iter().enumerate() {
+                    if *trace && !tracing {
+                        continue;
+                    }
+                    let Ok(mut f) = std::fs::File::open(path) else { continue };
+                    use std::io::Seek;
+                    if f.seek(std::io::SeekFrom::Start(pos[i])).is_err() {
+                        continue;
+                    }
+                    let mut buf = Vec::new();
+                    let Ok(n) = f.read_to_end(&mut buf) else { continue };
+                    pos[i] += n as u64;
+                    rest[i].push_str(&String::from_utf8_lossy(&buf));
+                    while let Some(nl) = rest[i].find('\n') {
+                        let line: String = rest[i].drain(..=nl).collect();
+                        if *trace { op.feed_trace(&line) } else { op.feed_lfs(&line) }
+                    }
+                }
+                if last {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+        });
+
+        // stderr: progress updates end in \r, everything else in \n.
+        let mut err_lines: Vec<String> = Vec::new();
+        let mut reader = BufReader::new(child.stderr.take().expect("piped stderr"));
+        let mut line = Vec::new();
+        loop {
+            let buf = match reader.fill_buf() {
+                Ok(b) if b.is_empty() => break,
+                Ok(b) => b,
+                Err(_) => break,
+            };
+            let n = buf.len();
+            for &b in buf {
+                if b == b'\r' || b == b'\n' {
+                    if !line.is_empty() {
+                        let text = String::from_utf8_lossy(&line).into_owned();
+                        if !op.feed_line(&text) {
+                            err_lines.push(text);
+                        }
+                        line.clear();
+                    }
+                } else {
+                    line.push(b);
+                }
+            }
+            reader.consume(n);
+        }
+        if !line.is_empty() {
+            let text = String::from_utf8_lossy(&line).into_owned();
+            if !op.feed_line(&text) {
+                err_lines.push(text);
+            }
+        }
+        let status = child.wait();
+        op.set_pid(None);
+        stop.store(true, Ordering::SeqCst);
+        let _ = tail.join();
+        (err_lines, status, out_thread.join().unwrap_or_default())
+    });
+    let _ = std::fs::remove_file(&lfs_file);
+    let _ = std::fs::remove_file(&trace_file);
+
+    if op.cancelled() {
+        return Err(ApiError::bad(CANCELLED));
+    }
+    let status = status.map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
+    let stderr = err_lines.join("\n");
+    if !status.success() {
+        let err = stderr.trim().to_string();
+        let err = if err.is_empty() { stdout.trim().to_string() } else { err };
+        return Err(ApiError::bad(if err.is_empty() { "git failed".into() } else { err }));
+    }
+    if stdout.trim().is_empty() {
+        return Ok(stderr);
+    }
+    Ok(stdout)
+}
+
+/// The error text for a command stopped with Cancel.
+pub const CANCELLED: &str = "Cancelled";
+
+/// `args` with `--progress` after the subcommand, when someone is watching.
+fn progress_args<'a>(args: &[&'a str], live: bool) -> Vec<&'a str> {
+    let mut v = args.to_vec();
+    if live && !v.is_empty() && !v.contains(&"--quiet") {
+        v.insert(1, "--progress");
+    }
+    v
+}
+
 /// Run a command that talks to remotes (fetch, pull, push). It goes out with
 /// the connections' sign-ins first; when the server refuses one (a read-only
 /// token on push, an account that can't see the repo) the next is tried, and
@@ -569,6 +744,12 @@ pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth], quiet: boo
     if remotes.iter().any(|(_, a)| a.iter().any(|h| h.chars().any(|c| c.is_control()))) {
         return Err(ApiError::bad("Bad credentials"));
     }
+    let op = progress::current();
+    let args = &progress_args(args, op.is_some())[..];
+    let exec = |cmd: Command| match &op {
+        Some(op) => run_live(cmd, op),
+        None => run_cmd(cmd),
+    };
     let tries = remotes.iter().map(|(_, a)| a.len()).max().unwrap_or(0).min(4);
     let mut first_err: Option<ApiError> = None;
     for i in 0..tries {
@@ -579,19 +760,27 @@ pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth], quiet: boo
         if quiet {
             no_prompts(root, &mut cmd);
         }
-        match run_cmd(cmd) {
+        match exec(cmd) {
             Ok(output) => return Ok(RemoteOutput { output, used: Some(i) }),
             Err(e) if is_auth_error(&e.message) => {
+                if let Some(op) = &op {
+                    op.log(format!("The server turned down sign-in {}; trying the next one…", i + 1));
+                }
                 first_err.get_or_insert(e);
             }
             Err(e) => return Err(e),
+        }
+    }
+    if tries > 0 {
+        if let Some(op) = &op {
+            op.log("Trying this computer's own git login…".into());
         }
     }
     let mut cmd = git(root, args);
     if quiet {
         no_prompts(root, &mut cmd);
     }
-    match run_cmd(cmd) {
+    match exec(cmd) {
         Ok(output) => Ok(RemoteOutput { output, used: None }),
         // Both failed on credentials: the connection's answer says more
         // ("Permission to a/b denied to you") than a missing git login.
@@ -1029,9 +1218,26 @@ pub fn clone(url: &str, parent: &str, name: &str, auth: &str) -> Result<Cloned> 
         }
     }
 
-    let mut cmd = git(&parent, &["clone", "--", url, name]);
+    let op = progress::current();
+    let mut cmd = git(&parent, &progress_args(&["clone", "--", url, name], op.is_some()));
     if let (Some(origin), false) = (origin, auth.is_empty()) {
         auth_env(&mut cmd, &[(origin, auth)]);
+    }
+    if let Some(op) = &op {
+        op.allow_late_cancel();
+        let existed = target.exists();
+        return match run_live(cmd, op) {
+            Ok(_) => Ok(Cloned { path: shown, existed: false }),
+            Err(e) => {
+                // Stopped half way: don't leave a broken clone behind.
+                if op.cancelled() && !existed {
+                    let _ = std::fs::remove_dir_all(&target);
+                }
+                let msg: Vec<&str> = e.message.lines().filter(|l| !l.starts_with("Cloning into")).collect();
+                let msg = msg.join("\n").trim().to_string();
+                Err(ApiError::bad(if msg.is_empty() { "git clone failed".into() } else { msg }))
+            }
+        };
     }
     let out = cmd.output().map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
     if !out.status.success() {

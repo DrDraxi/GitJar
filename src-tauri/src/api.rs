@@ -38,7 +38,26 @@ fn to_json<T: serde::Serialize>(v: T) -> Result<Value> {
     serde_json::to_value(v).map_err(|e| ApiError::server(e.to_string()))
 }
 
+/// Requests that carry an `opId` report live progress under that id (see
+/// `progress.rs`); `op/progress` and `op/cancel` read and stop them.
 pub fn dispatch(route: &str, args: &Value) -> Result<Value> {
+    match route {
+        "op/progress" => return to_json(crate::progress::snapshot(s(args, "id")?)),
+        "op/cancel" => return Ok(json!({ "ok": crate::progress::cancel(s(args, "id")?) })),
+        _ => {}
+    }
+    match args.get("opId").and_then(Value::as_str).filter(|id| crate::progress::valid_id(id)) {
+        Some(id) => {
+            let guard = crate::progress::begin(id);
+            let r = dispatch_inner(route, args);
+            guard.finish(r.is_ok());
+            r
+        }
+        None => dispatch_inner(route, args),
+    }
+}
+
+fn dispatch_inner(route: &str, args: &Value) -> Result<Value> {
     let repo = || git::resolve_repo(s(args, "path")?);
     match route {
         "health" => Ok(json!({ "ok": true, "app": "gitjar" })),
