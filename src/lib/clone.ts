@@ -2,6 +2,7 @@
 import type { CloneSource } from '../types';
 import { call } from '../providers/local';
 import { desktop } from './desktop';
+import { isCancelled } from './progress';
 
 const LAST_PARENT = 'gj.clone.parent';
 const PROTOCOL = 'gj.clone.protocol';
@@ -39,7 +40,12 @@ export const canClone = !!desktop;
  * sign-in or token, and returns the new repo's path (null if cancelled). An
  * earlier clone of the same repo in that spot is reused.
  */
-export async function cloneRepo(src: CloneSource, protocol: CloneProtocol = getCloneProtocol()): Promise<{ path: string; existed: boolean } | null> {
+export async function cloneRepo(
+  src: CloneSource,
+  protocol: CloneProtocol = getCloneProtocol(),
+  /** Runs the clone once a folder is picked, e.g. with live progress (see lib/progress.ts). */
+  wrap: <T>(run: (opId?: string) => Promise<T>) => Promise<T> = (run) => run(),
+): Promise<{ path: string; existed: boolean } | null> {
   const ssh = protocol === 'ssh' && !!src.sshUrl;
   if (!desktop) throw new Error('Cloning needs the desktop app.');
   let last: string | undefined;
@@ -56,11 +62,12 @@ export async function cloneRepo(src: CloneSource, protocol: CloneProtocol = getC
     /* ignore */
   }
   try {
-    return await call<{ path: string; existed: boolean }>('clone', ssh
-      ? { url: src.sshUrl, parent, name: src.name, auth: '' }
-      : { url: src.url, parent, name: src.name, auth: src.auth });
+    return await wrap((opId) => call<{ path: string; existed: boolean }>('clone', ssh
+      ? { url: src.sshUrl, parent, name: src.name, auth: '', opId }
+      : { url: src.url, parent, name: src.name, auth: src.auth, opId }));
   } catch (e: any) {
     const msg: string = e.message || String(e);
+    if (isCancelled(e)) throw e;
     if (ssh) {
       if (/Host key verification failed/i.test(msg)) {
         throw new Error(`${msg}\n\nThis computer hasn't trusted the server's SSH key yet. Run \`ssh -T ${src.sshUrl!.split(':')[0]}\` once in a terminal and accept it, then clone again.`);

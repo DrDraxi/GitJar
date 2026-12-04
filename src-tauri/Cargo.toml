@@ -21,6 +21,9 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "linux-
 native-tls = "0.2"
 ureq = { version = "2.12", default-features = false, features = ["json", "native-tls", "gzip"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [profile.release]
 codegen-units = 1
 lto = true

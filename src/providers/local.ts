@@ -5,6 +5,7 @@ import { desktop } from '../lib/desktop';
 import { explainRemoteError, remoteCredentials, usedLabel } from '../lib/remoteAuth';
 import { checkAccess } from '../lib/remoteAccess';
 import { parseBlame, parseHistory } from '../lib/blame';
+import { isCancelled } from '../lib/progress';
 
 /**
  * Ask the machine for something: straight to the Rust backend in the desktop
@@ -116,14 +117,15 @@ export function localProvider(path: string): Provider {
       await call('checkout', { path, ref: ref.name, kind: ref.kind });
     },
 
-    async action(name) {
+    async action(name, opts = {}) {
       if (name === 'submodule-update') return { output: (await call<{ output: string }>(name, { path })).output };
       // Sign the request with the matching connection (falls back to the computer's git login).
       const creds = await remoteCredentials(remotes);
       try {
-        const r = await call<{ output: string; used: number | null }>(name, { path, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
+        const r = await call<{ output: string; used: number | null }>(name, { path, opId: opts.opId, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
         return { output: r.output, via: usedLabel(creds, r.used) };
       } catch (e: any) {
+        if (isCancelled(e)) throw e;
         throw new Error(explainRemoteError(name, e.message || String(e), creds));
       }
     },

@@ -165,6 +165,11 @@ pub fn cancel(id: &str) -> bool {
         return false;
     }
     op.cancel.store(true, Ordering::SeqCst);
+    {
+        let mut st = op.state.lock().unwrap();
+        st.snap.cancelled = true;
+        st.snap.cancellable = false;
+    }
     op.log("Cancelling…".into());
     if let Some(pid) = *op.pid.lock().unwrap() {
         kill_tree(pid);
@@ -180,8 +185,18 @@ fn kill_tree(pid: u32) {
     #[cfg(unix)]
     {
         // git runs in its own process group (see `git::run_live`), so this
-        // reaches git-remote-https, git-lfs and hooks too.
-        let _ = std::process::Command::new("kill").args(["-TERM", &format!("-{pid}")]).status();
+        // reaches git-remote-https, git-lfs and hooks too. git-lfs finishes
+        // the file it's on after SIGTERM, so follow up with SIGKILL.
+        let Ok(pgid) = i32::try_from(pid) else { return };
+        unsafe {
+            libc::kill(-pgid, libc::SIGTERM);
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        });
     }
 }
 
@@ -298,6 +313,14 @@ impl Op {
         // its objects to the server: stopping now would leave a mess.
         if (trimmed.starts_with("Updating ") && trimmed.contains("..")) || trimmed == "Fast-forward" {
             self.no_cancel(&mut st);
+            // git only prints "Updating files: n%" when that takes a while;
+            // show the step anyway (LFS downloads happen inside it).
+            if trimmed.starts_with("Updating ") && !st.snap.phases.iter().any(|x| x.label == "Updating files" && !x.done) {
+                for x in st.snap.phases.iter_mut().filter(|x| x.kind == "net") {
+                    x.done = true;
+                }
+                st.snap.phases.push(Phase { label: "Updating files".into(), kind: "net", ..Default::default() });
+            }
         }
         let Some(p) = parse_progress(trimmed) else {
             if !trimmed.is_empty() {
@@ -322,7 +345,8 @@ impl Op {
             }
             if let (Some(c), Some(t), Some(file)) = (p.current, p.total, st.snap.phases.iter().rev().find(|x| x.kind == "lfs").and_then(|x| x.file_percent)) {
                 if c < t {
-                    p.percent = Some((c as f64 + file / 100.0) * 100.0 / t.max(1) as f64);
+                    // Not 100% until git has counted the last file.
+                    p.percent = Some(((c as f64 + file / 100.0) * 100.0 / t.max(1) as f64).min(99.0));
                 }
             }
         }
@@ -391,7 +415,8 @@ impl Op {
         let ph = &mut st.snap.phases[idx];
         ph.total = Some(total);
         ph.current = Some(done_files.max(finished.min(total)));
-        ph.percent = Some(((done_files as f64 + file_pct / 100.0) * 100.0 / total.max(1) as f64).min(100.0));
+        let pct = (done_files as f64 + file_pct / 100.0) * 100.0 / total.max(1) as f64;
+        ph.percent = Some(if done_files < total { pct.min(99.0) } else { 100.0 });
         if st_filter.is_none() {
             ph.detail = Some(human_bytes(sum));
         }

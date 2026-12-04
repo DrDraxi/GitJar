@@ -15,6 +15,8 @@ import { Sidebar } from './Sidebar';
 import { NewRepoDialog } from './NewRepoDialog';
 import { AddRemoteDialog, remoteNameProblem, remoteUrlProblem } from './RemoteDialog';
 import { CommandPalette, type Command } from './CommandPalette';
+import { OpPanel, OpPill } from './OpProgress';
+import { cancelOp, isCancelled, newOpId, readOp, watchOp, type OpKind, type OpState } from '../lib/progress';
 import { FileInspector, type InspectTab } from './FileInspector';
 import { getPrefs, resolvedTheme, setPrefs, usePrefs } from '../lib/prefs';
 import { pullHostFor, type PullRequest } from '../lib/pulls';
@@ -32,6 +34,8 @@ import {
 } from './icons';
 
 type Undo = { label?: string; run: () => Promise<unknown> };
+type NetAction = 'fetch' | 'pull' | 'push';
+const NET: readonly string[] = ['fetch', 'pull', 'push', 'clone'];
 type Toast = { id: number; kind: 'ok' | 'err'; text: string; undo?: Undo };
 
 /** Access check results per repo, so switching tabs doesn't re-ask the servers. */
@@ -144,6 +148,15 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const cache = useRef(new Map<string, CommitDetail>());
   const searchRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
+  /** The running (or last) fetch / pull / push / clone, with live progress. */
+  const [op, setOp] = useState<OpState | null>(null);
+  const [opMenu, setOpMenu] = useState(false);
+  const [opPanel, setOpPanel] = useState<'open' | 'collapsed' | null>(null);
+  /** Fetch / pull / push clicked while another one runs: they go next, in order. */
+  const [queued, setQueued] = useState<NetAction[]>([]);
+  const queueRef = useRef<NetAction[]>([]);
+  /** The fetch / pull / push running now (a ref: the queue reads it between renders). */
+  const netRunning = useRef<NetAction | null>(null);
   const prefs = usePrefs();
   const [palette, setPalette] = useState(false);
   const [inspect, setInspect] = useState<{ path: string; rev?: string; tab: InspectTab } | null>(null);
@@ -1004,16 +1017,66 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const headRef = data?.repo.refs.find((r) => r.kind === 'local' && r.isHead);
   const mainAccess = accessState.reports ? mainReport(accessState.reports, headRef?.upstream) : undefined;
 
+  /**
+   * Run a long git command with live progress: `fn` gets the op id to pass
+   * along, the pill and details panel follow it. Returns the result, or
+   * throws (a cancel throws an error whose message is "Cancelled").
+   */
+  async function withProgress<T>(kind: OpKind, title: string, fn: (opId: string) => Promise<T>): Promise<T> {
+    const id = newOpId();
+    setOp({ id, kind, title, snap: null });
+    setOpMenu(false);
+    setOpPanel((p) => (p === 'open' ? 'open' : p === 'collapsed' ? 'collapsed' : null));
+    const stop = watchOp(id, (snap) => setOp((o) => (o && o.id === id ? { ...o, snap } : o)));
+    let result: OpState['result'];
+    try {
+      const r = await fn(id);
+      result = { ok: true, cancelled: false };
+      return r;
+    } catch (e: any) {
+      result = { ok: false, cancelled: isCancelled(e), message: e?.message || String(e) };
+      throw e;
+    } finally {
+      stop();
+      // The last lines arrive with the end of the request: read them once more.
+      const snap = await readOp(id);
+      setOp((o) => (o && o.id === id ? { ...o, snap: snap ?? o.snap, result } : o));
+      setOpMenu(false);
+      // Something went wrong: show what git said, step by step.
+      if (result && !result.ok && !result.cancelled) setOpPanel('open');
+    }
+  }
+
+  function opTitleFor(name: NetAction): string {
+    const up = headRef?.upstream;
+    const remotes = data?.repo.remotes?.map((r) => r.name) ?? [];
+    if (name === 'fetch') return remotes.length > 1 ? `Fetching ${remotes.length} remotes` : `Fetching ${remotes[0] ?? ''}`.trim();
+    if (name === 'pull') return up ? `Pulling ${up}` : 'Pulling';
+    return up ? `Pushing to ${up}` : headRef ? `Pushing ${headRef.name}` : 'Pushing';
+  }
+
   async function runAction(name: 'fetch' | 'pull' | 'push' | 'submodule-update') {
     if (!provider.action) return;
+    if (name !== 'submodule-update' && netRunning.current) {
+      // Another fetch / pull / push is running: do this one right after it.
+      if (netRunning.current !== name && !queueRef.current.includes(name)) {
+        queueRef.current = [...queueRef.current, name];
+        setQueued(queueRef.current);
+      }
+      return;
+    }
     setBusy(name);
+    if (name !== 'submodule-update') netRunning.current = name;
+    const label = name === 'submodule-update' ? '' : name[0].toUpperCase() + name.slice(1);
     try {
-      const { output, via } = await provider.action(name);
+      const { output, via } = name === 'submodule-update'
+        ? await provider.action(name)
+        : await withProgress(name, opTitleFor(name), (opId) => provider.action!(name, { opId }));
       if (name !== 'submodule-update') {
         lastFetchRef.current = Date.now();
         setLastFetch(Date.now());
       }
-      const done = name === 'submodule-update' ? 'Submodules updated' : `${name[0].toUpperCase() + name.slice(1)} complete`;
+      const done = name === 'submodule-update' ? 'Submodules updated' : `${label} complete`;
       const last = output.trim().split('\n').slice(-1)[0] || done;
       toast('ok', via ? `${last} · using ${via}` : last);
       await load(true);
@@ -1022,14 +1085,36 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     } catch (e: any) {
       const msg: string = e.message || String(e);
       const authish = /permission|denied|403|401|authentication|could not read username|not found|host key|publickey|forbidden|login/i.test(msg);
-      // A sign-in problem: show what does work and how to fix the rest.
-      if (name !== 'submodule-update' && provider.checkAccess && authish) {
-        setAccess({ reason: `${name[0].toUpperCase() + name.slice(1)} failed: ${msg.split('\n')[0]}` });
+      if (isCancelled(e)) {
+        toast('ok', `${label} cancelled`);
+        setOpPanel(null);
+        queueRef.current = [];
+        setQueued([]);
+        await load(true);
+      } else if (name !== 'submodule-update' && provider.checkAccess && authish) {
+        // A sign-in problem: show what does work and how to fix the rest.
+        setOpPanel(null);
+        setAccess({ reason: `${label} failed: ${msg.split('\n')[0]}` });
         recheckAccess(true);
       } else toast('err', msg);
     } finally {
       setBusy(null);
+      netRunning.current = null;
+      const next = queueRef.current[0];
+      if (next) {
+        queueRef.current = queueRef.current.slice(1);
+        setQueued(queueRef.current);
+        // After React has let go of this run's busy state.
+        setTimeout(() => runActionRef.current?.(next), 0);
+      }
     }
+  }
+  const runActionRef = useRef<typeof runAction>(undefined);
+  runActionRef.current = runAction;
+
+  async function cancelRunning() {
+    if (!op || op.result) return;
+    if (!(await cancelOp(op.id))) toast('err', 'It can’t be stopped any more: git is already updating your files or the server.');
   }
 
   async function checkout(ref: Ref) {
@@ -1084,12 +1169,14 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     if (!provider.cloneSource) return;
     setBusy('clone');
     try {
-      const done = await cloneRepo(await provider.cloneSource(), protocol);
+      const src = await provider.cloneSource();
+      // Progress starts once a folder is picked.
+      const done = await cloneRepo(src, protocol, (run) => withProgress('clone', `Cloning ${src.name}`, run));
       if (!done) return;
       toast('ok', done.existed ? `Already cloned at ${done.path}` : `Cloned to ${done.path}`);
       location.hash = routeFor.local(done.path);
     } catch (e: any) {
-      toast('err', e.message);
+      toast(isCancelled(e) ? 'ok' : 'err', isCancelled(e) ? 'Clone cancelled' : e.message);
     } finally {
       setBusy(null);
     }
@@ -1199,6 +1286,22 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const headLabel = repo?.head?.branch ?? (repo?.head?.sha ? `detached @ ${repo.head.sha.slice(0, 7)}` : '');
   const sel = selected && selected !== WIP_SHA ? commits[layout.index.get(selected) ?? -1] : undefined;
 
+  /** The live progress pill standing in for `kind`'s button while it runs. */
+  const pill = (kind: OpKind) =>
+    op && op.kind === kind && !op.result && busy === kind ? (
+      <OpPill
+        op={op}
+        menuOpen={opMenu}
+        onToggleMenu={() => setOpMenu((m) => !m)}
+        onCancel={cancelRunning}
+        onDetails={() => (setOpMenu(false), setOpPanel('open'))}
+      />
+    ) : null;
+  /** Fetch / pull / push stay clickable during another one (they queue up). */
+  const netDisabled = !!busy && !NET.includes(busy);
+  const queuedMark = (n: NetAction) => (queued.includes(n) ? <span className="btn-queued" title="Runs next">next</span> : null);
+  const queuedHint = (n: NetAction) => (queued.includes(n) ? '\nQueued: runs when the current one finishes' : busy && NET.includes(busy) ? '\nRuns after the current one finishes' : '');
+
   return (
     <div className="repo-view">
       <header className="topbar">
@@ -1255,28 +1358,34 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           )}
           {provider.action && (
             <>
-              <button className="btn" disabled={!!busy} onClick={() => runAction('fetch')}
-                title={'git fetch --all --prune' + (lastFetch ? `\nLast fetched ${timeAgo(lastFetch)}` : '') + (prefs.autoFetch && ops ? `\nFetches by itself every ${prefs.autoFetch} min` : '')}>
-                <IconFetch size={15} className={busy === 'fetch' ? 'spin-soft' : ''} /> Fetch
-              </button>
-              <button
-                className={'btn' + (mainAccess?.level === 'bad' ? ' warn' : '')}
-                disabled={!!busy}
-                onClick={() => runAction('pull')}
-                title={'git pull --ff-only' + (headRef?.behind ? `\n${headRef.behind} new commit${headRef.behind === 1 ? '' : 's'} on ${headRef.upstream}` : '') + (mainAccess?.level === 'bad' ? `\n${mainAccess.summary}` : '')}
-              >
-                <IconDown size={15} className={busy === 'pull' ? 'spin-soft' : ''} /> Pull
-                {!!headRef?.behind && <span className="btn-count">{headRef.behind}</span>}
-              </button>
-              <button
-                className={'btn' + (mainAccess && mainAccess.level !== 'ok' ? ' warn' : '')}
-                disabled={!!busy}
-                onClick={() => runAction('push')}
-                title={'git push' + (headRef?.ahead ? `\n${headRef.ahead} commit${headRef.ahead === 1 ? '' : 's'} to push` : '') + (mainAccess && mainAccess.level !== 'ok' ? `\n${mainAccess.summary}` : '')}
-              >
-                <IconUp size={15} className={busy === 'push' ? 'spin-soft' : ''} /> Push
-                {!!headRef?.ahead && <span className="btn-count">{headRef.ahead}</span>}
-              </button>
+              {pill('fetch') ?? (
+                <button className="btn" disabled={netDisabled} onClick={() => runAction('fetch')}
+                  title={'git fetch --all --prune' + (lastFetch ? `\nLast fetched ${timeAgo(lastFetch)}` : '') + (prefs.autoFetch && ops ? `\nFetches by itself every ${prefs.autoFetch} min` : '') + queuedHint('fetch')}>
+                  <IconFetch size={15} /> Fetch{queuedMark('fetch')}
+                </button>
+              )}
+              {pill('pull') ?? (
+                <button
+                  className={'btn' + (mainAccess?.level === 'bad' ? ' warn' : '')}
+                  disabled={netDisabled}
+                  onClick={() => runAction('pull')}
+                  title={'git pull --ff-only' + (headRef?.behind ? `\n${headRef.behind} new commit${headRef.behind === 1 ? '' : 's'} on ${headRef.upstream}` : '') + (mainAccess?.level === 'bad' ? `\n${mainAccess.summary}` : '') + queuedHint('pull')}
+                >
+                  <IconDown size={15} /> Pull{queuedMark('pull')}
+                  {!!headRef?.behind && <span className="btn-count">{headRef.behind}</span>}
+                </button>
+              )}
+              {pill('push') ?? (
+                <button
+                  className={'btn' + (mainAccess && mainAccess.level !== 'ok' ? ' warn' : '')}
+                  disabled={netDisabled}
+                  onClick={() => runAction('push')}
+                  title={'git push' + (headRef?.ahead ? `\n${headRef.ahead} commit${headRef.ahead === 1 ? '' : 's'} to push` : '') + (mainAccess && mainAccess.level !== 'ok' ? `\n${mainAccess.summary}` : '') + queuedHint('push')}
+                >
+                  <IconUp size={15} /> Push{queuedMark('push')}
+                  {!!headRef?.ahead && <span className="btn-count">{headRef.ahead}</span>}
+                </button>
+              )}
               {provider.checkAccess && !!remotesKey && (
                 <span className="access-wrap">
                   <AccessLight state={accessState} main={mainAccess} open={!!access} onClick={() => setAccess(access ? null : {})} />
@@ -1295,10 +1404,12 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           )}
           {canClone && provider.cloneSource && (
             <span className="btn-split">
-              <button className="btn" disabled={!!busy || !data} onClick={() => clone()}
-                title={cloneProtocol === 'ssh' ? 'Clone over SSH with your SSH keys, and open it' : 'Clone over HTTPS with this connection’s sign-in, and open it'}>
-                {busy === 'clone' ? <><span className="loader tiny" /> Cloning…</> : <><IconDown size={15} /> Clone{cloneProtocol === 'ssh' ? ' (SSH)' : ''}</>}
-              </button>
+              {pill('clone') ?? (
+                <button className="btn" disabled={!!busy || !data} onClick={() => clone()}
+                  title={cloneProtocol === 'ssh' ? 'Clone over SSH with your SSH keys, and open it' : 'Clone over HTTPS with this connection’s sign-in, and open it'}>
+                  {busy === 'clone' ? <><span className="loader tiny" /> Cloning…</> : <><IconDown size={15} /> Clone{cloneProtocol === 'ssh' ? ' (SSH)' : ''}</>}
+                </button>
+              )}
               <button className="btn caret" disabled={!!busy || !data} onClick={cloneOptions} title="Clone over HTTPS or SSH" aria-label="Clone options">
                 <IconChevron size={12} />
               </button>
@@ -1523,6 +1634,16 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         />
       )}
 
+      {op && opPanel && (
+        <OpPanel
+          op={op}
+          collapsed={opPanel === 'collapsed'}
+          onToggle={() => setOpPanel((p) => (p === 'open' ? 'collapsed' : 'open'))}
+          onCancel={cancelRunning}
+          onClose={() => setOpPanel(null)}
+        />
+      )}
+
       {createIssue && issueHost && (
         <IssueCreateDialog
           host={issueHost}
@@ -1552,7 +1673,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       )}
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       {palette && active && <CommandPalette commands={commands} loadMore={ops ? loadFileCommands : undefined} onClose={() => setPalette(false)} />}
-      <div className="toasts">
+      <div className={'toasts' + (op && opPanel === 'open' ? ' above-panel' : '')}>
         {toasts.map((t) => (
           <div key={t.id} className={'toast ' + t.kind}>
             <span>{t.text}</span>

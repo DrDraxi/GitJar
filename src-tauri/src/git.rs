@@ -570,6 +570,9 @@ fn run_live(mut cmd: Command, op: &progress::Op) -> Result<String> {
     let lfs_file = tmp.join(format!("gitjar-lfs-{tag}.txt"));
     let trace_file = tmp.join(format!("gitjar-trace-{tag}.json"));
     cmd.env("GIT_LFS_PROGRESS", &lfs_file);
+    // git-lfs only prints "Uploading LFS objects: 40% (2/5), 12 MB | 3 MB/s"
+    // to a terminal unless asked; this file is buffered, those lines aren't.
+    cmd.env("GIT_LFS_FORCE_PROGRESS", "1");
     // Leave someone's own trace2 setup alone.
     let tracing = std::env::var_os("GIT_TRACE2_EVENT").is_none();
     if tracing {
@@ -585,17 +588,49 @@ fn run_live(mut cmd: Command, op: &progress::Op) -> Result<String> {
     let mut child = cmd.spawn().map_err(|e| ApiError::server(format!("Could not run git: {e}")))?;
     op.set_pid(Some(child.id()));
 
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let out_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        String::from_utf8_lossy(&buf).into_owned()
-    });
+    let stdout = child.stdout.take().expect("piped stdout");
 
     // Follow the LFS and trace2 files while git appends to them.
     let stop = AtomicBool::new(false);
     let files = [(lfs_file.clone(), false), (trace_file.clone(), true)];
-    let (err_lines, status) = std::thread::scope(|scope| {
+    let (err_lines, status, stdout) = std::thread::scope(|scope| {
+        // stdout too: pull says "Updating a..b" / "Fast-forward" there, and
+        // git-lfs's pre-push hook its "Uploading LFS objects: 40%" lines.
+        let out_thread = scope.spawn(move || {
+            let mut text = String::new();
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            let take = |line: &mut Vec<u8>, text: &mut String| {
+                let s = String::from_utf8_lossy(line).into_owned();
+                if !op.feed_line(&s) {
+                    text.push_str(s.trim_end());
+                    text.push('\n');
+                }
+                line.clear();
+            };
+            loop {
+                let buf = match reader.fill_buf() {
+                    Ok(b) if b.is_empty() => break,
+                    Ok(b) => b,
+                    Err(_) => break,
+                };
+                let n = buf.len();
+                for &b in buf {
+                    if b == b'\r' || b == b'\n' {
+                        if !line.is_empty() {
+                            take(&mut line, &mut text);
+                        }
+                    } else {
+                        line.push(b);
+                    }
+                }
+                reader.consume(n);
+            }
+            if !line.is_empty() {
+                take(&mut line, &mut text);
+            }
+            text
+        });
         let tail = scope.spawn(|| {
             let mut pos = [0u64, 0u64];
             let mut rest = [String::new(), String::new()];
@@ -662,9 +697,8 @@ fn run_live(mut cmd: Command, op: &progress::Op) -> Result<String> {
         op.set_pid(None);
         stop.store(true, Ordering::SeqCst);
         let _ = tail.join();
-        (err_lines, status)
+        (err_lines, status, out_thread.join().unwrap_or_default())
     });
-    let stdout = out_thread.join().unwrap_or_default();
     let _ = std::fs::remove_file(&lfs_file);
     let _ = std::fs::remove_file(&trace_file);
 
