@@ -46,6 +46,11 @@ fn git(cwd: &Path, args: &[&str]) -> Command {
         // core.longpaths: Git for Windows otherwise fails on paths over 260
         // characters (deep folders in big repos); other platforms ignore it.
         .args(["-c", "core.quotepath=off", "-c", "color.ui=false", "-c", "core.longpaths=true"])
+        // A download that stops (server or VPN gone quiet) fails after three
+        // minutes without a single byte, instead of hanging forever with
+        // the repository locked. Passed on to git's own child processes,
+        // e.g. the blob downloads of a partial clone during checkout.
+        .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=180"])
         .args(args)
         // English messages whatever the system language: GitJar reads git's
         // output (progress lines, "Authentication failed", "[gone]", "No
@@ -743,7 +748,69 @@ fn progress_args<'a>(args: &[&'a str], live: bool) -> Vec<&'a str> {
 /// token on push, an account that can't see the repo) the next is tried, and
 /// last of all the computer's own git login (credential manager, SSH keys).
 /// Nothing is written to the repo's config.
+///
+/// Only one of these runs per repo at a time: a Pull clicked while the
+/// background fetch runs waits for it instead of failing on git's lock files.
+/// The background fetch (`quiet`) never waits: when something else is
+/// running it is skipped.
 pub fn run_remote(root: &Path, args: &[&str], remotes: &[RemoteAuth], quiet: bool) -> Result<RemoteOutput> {
+    use std::sync::TryLockError;
+    let lock = repo_lock(root);
+    let _guard = match lock.try_lock() {
+        Ok(g) => g,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) if quiet => return Ok(RemoteOutput { output: String::new(), used: None }),
+        Err(TryLockError::WouldBlock) => {
+            if let Some(op) = progress::current() {
+                op.log("Waiting for the background fetch to finish…".into());
+            }
+            lock.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    };
+    // Another program (an editor's auto-fetch, a second git window) can hold
+    // the same locks for a moment: wait and try again a couple of times.
+    let mut tries = 0;
+    loop {
+        match run_remote_once(root, args, remotes, quiet) {
+            Err(e) if is_lock_error(&e.message) && !quiet && tries < 2 => {
+                tries += 1;
+                if let Some(op) = progress::current() {
+                    op.log("Another git program is busy in this repository; trying again…".into());
+                }
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            Err(e) if is_lock_error(&e.message) => return Err(ApiError::bad(lock_advice(&e.message))),
+            r => return r,
+        }
+    }
+}
+
+/// One mutex per repository folder, for `run_remote`.
+fn repo_lock(root: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut map = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(key).or_default().clone()
+}
+
+/// git couldn't take one of its lock files: another git process has it, or
+/// one that was killed left it behind.
+fn is_lock_error(msg: &str) -> bool {
+    msg.contains(".lock': File exists") || msg.contains("Another git process seems to be running") || msg.contains("cannot lock ref")
+}
+
+fn lock_advice(msg: &str) -> String {
+    format!(
+        "{}\n\nAnother git process is working in this repository: another git tool, or an earlier pull or fetch that is \
+         still running (also one GitJar started before it was closed). Let it finish or stop it. If no git is running \
+         at all, the .lock file named above was left behind and can be deleted.",
+        msg.trim()
+    )
+}
+
+fn run_remote_once(root: &Path, args: &[&str], remotes: &[RemoteAuth], quiet: bool) -> Result<RemoteOutput> {
     let remotes: Vec<(String, &[String])> = remotes
         .iter()
         .filter(|r| https_origin(r.url.trim()).is_some() && !r.url.chars().any(|c| c.is_control() || c.is_whitespace()))
@@ -1260,6 +1327,24 @@ pub fn clone(url: &str, parent: &str, name: &str, auth: &str) -> Result<Cloned> 
 
 #[cfg(test)]
 mod clone_tests {
+    #[test]
+    fn lock_errors_are_recognised() {
+        use super::is_lock_error;
+        assert!(is_lock_error("fatal: Unable to create 'C:/r/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository"));
+        assert!(is_lock_error("error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def"));
+        assert!(!is_lock_error("fatal: Authentication failed"));
+    }
+
+    #[test]
+    fn background_fetch_skips_while_a_remote_op_runs() {
+        let dir = std::env::temp_dir();
+        let lock = super::repo_lock(&dir);
+        let _held = lock.lock().unwrap();
+        let r = super::run_remote(&dir, &["fetch", "--all"], &[], true).unwrap();
+        assert!(r.output.is_empty());
+        assert!(std::sync::Arc::ptr_eq(&lock, &super::repo_lock(&dir)));
+    }
+
     use super::*;
 
     #[test]
