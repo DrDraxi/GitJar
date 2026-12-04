@@ -177,6 +177,24 @@ pub fn cancel(id: &str) -> bool {
     true
 }
 
+/// git processes still running for ops (pull, push, fetch, clone).
+pub fn running_pids() -> Vec<u32> {
+    ops()
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|o| o.finished.lock().unwrap().is_none())
+        .filter_map(|o| *o.pid.lock().unwrap())
+        .collect()
+}
+
+/// Stop every running op's git (the app is closing).
+pub fn kill_all() {
+    for pid in running_pids() {
+        kill_tree(pid);
+    }
+}
+
 fn kill_tree(pid: u32) {
     #[cfg(windows)]
     {

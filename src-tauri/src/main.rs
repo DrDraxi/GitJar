@@ -115,6 +115,32 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![api])
+        // Closing the last window while git is pulling or pushing: git would
+        // keep running unseen and hold the repository's locks. Ask first, and
+        // stop it if the person closes anyway.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.app_handle().webview_windows().len() > 1 || progress::running_pids().is_empty() {
+                    return;
+                }
+                api.prevent_close();
+                use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+                let w = window.clone();
+                window
+                    .app_handle()
+                    .dialog()
+                    .message("Git is still working (pull, push, fetch or clone). Closing GitJar stops it, which can leave a pull half done.")
+                    .title("Close GitJar?")
+                    .kind(MessageDialogKind::Warning)
+                    .buttons(MessageDialogButtons::OkCancelCustom("Stop git and close".into(), "Keep open".into()))
+                    .show(move |close| {
+                        if close {
+                            progress::kill_all();
+                            let _ = w.destroy();
+                        }
+                    });
+            }
+        })
         .setup(move |app| {
             create_window(app.handle(), &route_for(open_arg(&argv)))?;
             Ok(())
