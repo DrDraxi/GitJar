@@ -13,6 +13,7 @@ import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, typ
 import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
 import { NewRepoDialog } from './NewRepoDialog';
+import { AddRemoteDialog, remoteNameProblem, remoteUrlProblem } from './RemoteDialog';
 import { CommandPalette, type Command } from './CommandPalette';
 import { FileInspector, type InspectTab } from './FileInspector';
 import { getPrefs, resolvedTheme, setPrefs, usePrefs } from '../lib/prefs';
@@ -584,6 +585,88 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     openMenu(e, items);
   }
 
+  /** Right-click on a remote's heading in the sidebar. */
+  function remoteMenu(e: React.MouseEvent, name: string) {
+    if (!ops || !data) return;
+    const remotes = data.repo.remotes ?? [];
+    const url = remotes.find((x) => x.name === name)?.url ?? '';
+    const taken = remotes.map((x) => x.name);
+    const tracking = data.repo.refs.filter((x) => x.kind === 'local' && x.upstream?.startsWith(name + '/')).map((x) => x.name);
+    const items: MenuItem[] = [{ heading: url ? `${name} · ${url}` : name }];
+    items.push({
+      label: 'Change address…',
+      icon: <IconPencil size={14} />,
+      disabled: !!busy,
+      hint: 'git remote set-url',
+      onClick: async () => {
+        const v = await prompt({
+          title: `Change the address of ${name}`,
+          body: 'Use this when the repository moved, or to switch between HTTPS and SSH. Branches and tracking stay as they are.',
+          label: 'Address',
+          initial: url,
+          placeholder: 'https://github.com/owner/repo.git',
+          validate: remoteUrlProblem,
+          confirm: 'Save',
+        });
+        if (v && v.value !== url) {
+          run('Remote', () => ops.setRemoteUrl(name, v.value), { ok: `${name} now points at ${v.value}`, undo: url ? { run: () => ops.setRemoteUrl(name, url) } : undefined });
+        }
+      },
+    });
+    items.push({
+      label: 'Rename…',
+      icon: <IconPencil size={14} />,
+      disabled: !!busy,
+      hint: 'git remote rename',
+      onClick: async () => {
+        const v = await prompt({
+          title: `Rename remote ${name}`,
+          body: tracking.length ? <>Its branches and the branches that track it (<b>{tracking.join(', ')}</b>) follow the new name.</> : undefined,
+          label: 'New name',
+          initial: name,
+          validate: (x) => remoteNameProblem(x, taken, name),
+          confirm: 'Rename',
+        });
+        if (v && v.value !== name) {
+          run('Remote', () => ops.renameRemote(name, v.value), { ok: `Renamed ${name} to ${v.value}`, undo: { run: () => ops.renameRemote(v.value, name) } });
+        }
+      },
+    });
+    items.push({ label: 'Copy address', icon: <IconCopy size={14} />, disabled: !url, onClick: () => navigator.clipboard?.writeText(url) });
+    items.push({ separator: true });
+    items.push({ label: 'Add remote…', icon: <IconPlus size={14} />, disabled: !!busy, onClick: () => setAddingRemote(true) });
+    items.push({ separator: true });
+    items.push({
+      label: 'Remove…',
+      icon: <IconTrash size={14} />,
+      danger: true,
+      disabled: !!busy,
+      hint: 'git remote remove',
+      onClick: async () => {
+        const ok = await confirm({
+          title: `Remove remote ${name}?`,
+          body: (
+            <>
+              GitJar stops fetching from and pushing to <b>{name}</b>{url ? <> (<code>{url}</code>)</> : null}, and its branches leave the sidebar.
+              {tracking.length ? <> <b>{tracking.join(', ')}</b> will no longer track it.</> : null} Nothing on the server is deleted, and your local branches are kept.
+            </>
+          ),
+          confirm: 'Remove remote',
+          danger: true,
+        });
+        if (ok) run('Remote', () => ops.removeRemote(name), { ok: `Removed ${name}`, undo: url ? { label: 'Add it back', run: () => ops.addRemote(name, url) } : undefined });
+      },
+    });
+    openMenu(e, items);
+  }
+
+  async function addRemote(name: string, url: string, fetch: boolean) {
+    if (!ops) return;
+    setAddingRemote(false);
+    const added = await run('Remote', () => ops.addRemote(name, url), { ok: fetch ? undefined : `Added ${name}`, undo: { run: () => ops.removeRemote(name) } });
+    if (added && fetch) await runAction('fetch');
+  }
+
   function commitMenu(e: React.MouseEvent, c: Commit) {
     if (!ops || !data) return;
     if (c.sha === WIP_SHA) {
@@ -735,6 +818,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   // next to Push. The popover opens on click, or by itself after a sign-in failure.
   const [access, setAccess] = useState<{ reason?: string } | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [addingRemote, setAddingRemote] = useState(false);
   const remotesKey = (data?.repo.remotes ?? []).map((r) => `${r.name} ${r.url}`).join('|');
   const [accessState, setAccessState] = useState<AccessState>(() => accessCache.get(provider.key) ?? { reports: null, checking: false });
   const accessRun = useRef(0);
@@ -1043,6 +1127,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         icon: <IconUp size={14} />, keywords: 'create new repository remote github gitlab gitea upload', hint: 'Create it on a connected account and push',
       });
     }
+    if (ops) add(A, 'addremote', 'Add remote…', () => setAddingRemote(true), { icon: <IconCloud size={14} />, keywords: 'git remote add upstream fork mirror origin' });
     if (provider.checkAccess && remotesKey) add(A, 'access', 'Check pull and push access', () => setAccess({}), { icon: <IconKey size={14} /> });
     if (pullHost) {
       add(A, 'pulls', view === 'pulls' ? 'Show history' : 'Show pull requests', () => setView(view === 'pulls' ? 'history' : 'pulls'), { icon: <IconPull size={14} />, keywords: 'pr pull request merge request', hint: openPulls?.length ? `${openPulls.length} open` : undefined });
@@ -1259,6 +1344,8 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             onShowPull={showPull}
             onStashOpen={(st) => setSelected(st.sha)}
             onStashMenu={ops ? stashMenu : undefined}
+            onRemoteMenu={ops ? remoteMenu : undefined}
+            onAddRemote={ops ? () => setAddingRemote(true) : undefined}
           />
           {view === 'issues' && issueHost ? (
             <IssuesView
@@ -1459,6 +1546,9 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           onClose={() => setPublishing(false)}
           onPublished={() => { toast('ok', 'Published'); load(true); }}
         />
+      )}
+      {addingRemote && data && (
+        <AddRemoteDialog taken={(data.repo.remotes ?? []).map((r) => r.name)} onClose={() => setAddingRemote(false)} onAdd={addRemote} />
       )}
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
       {palette && active && <CommandPalette commands={commands} loadMore={ops ? loadFileCommands : undefined} onClose={() => setPalette(false)} />}

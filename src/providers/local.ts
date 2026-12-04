@@ -260,5 +260,9 @@ function localOps(path: string, remotes: () => { name: string; url: string }[]):
     renameBranch: async (from, to) => void (await run('branch/rename', { from, to })),
     createTag: async (name, at) => void (await run('tag/create', { name, at })),
     openFile: async (file, reveal) => void (await run('open-file', { file, reveal })),
+    addRemote: async (name, url) => void (await run('remote/add', { name, url })),
+    removeRemote: async (name) => void (await run('remote/remove', { name })),
+    renameRemote: async (from, to) => void (await run('remote/rename', { from, to })),
+    setRemoteUrl: async (name, url) => void (await run('remote/set-url', { name, url })),
   };
 }

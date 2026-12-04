@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { Ref, RepoInfo, Stash, Submodule } from '../types';
 import { timeAgo } from '../lib/format';
 import type { PullRequest } from '../lib/pulls';
-import { IconBranch, IconCheck, IconChevron, IconCloud, IconExternal, IconFetch, IconLaptop, IconSearch, IconStash, IconSubmodule, IconTag } from './icons';
+import { IconBranch, IconCheck, IconChevron, IconCloud, IconExternal, IconFetch, IconLaptop, IconPlus, IconSearch, IconStash, IconSubmodule, IconTag } from './icons';
 
 const SUB_STATE: Record<Submodule['state'], { label: string; hint: string } | null> = {
   clean: null,
@@ -12,14 +12,15 @@ const SUB_STATE: Record<Submodule['state'], { label: string; hint: string } | nu
   conflict: { label: 'conflict', hint: 'Merge conflict on the submodule commit.' },
 };
 
-function Section({ title, count, icon, defaultOpen = true, extra, children }: {
-  title: string; count: number; icon: React.ReactNode; defaultOpen?: boolean; extra?: React.ReactNode; children: React.ReactNode;
+function Section({ title, count, icon, defaultOpen = true, extra, hint, onMenu, children }: {
+  title: string; count: number; icon: React.ReactNode; defaultOpen?: boolean; extra?: React.ReactNode;
+  hint?: string; onMenu?: (e: React.MouseEvent) => void; children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <section className="side-section">
-      <div className="side-title-row">
-        <button className="side-title" onClick={() => setOpen(!open)}>
+      <div className="side-title-row" onContextMenu={onMenu}>
+        <button className="side-title" onClick={() => setOpen(!open)} title={hint}>
           <IconChevron size={12} className={'chev' + (open ? ' open' : '')} />
           {icon}
           <span>{title}</span>
@@ -34,7 +35,7 @@ function Section({ title, count, icon, defaultOpen = true, extra, children }: {
 
 export function Sidebar({
   repo, filter, setFilter, onJump, onCheckout, branchUrl, selectedSha, submoduleRoute, onUpdateSubmodules, busy,
-  stashes, onRefMenu, onStashOpen, onStashMenu, pullFor, onShowPull,
+  stashes, onRefMenu, onStashOpen, onStashMenu, pullFor, onShowPull, onRemoteMenu, onAddRemote,
 }: {
   repo: RepoInfo;
   filter: string;
@@ -55,6 +56,9 @@ export function Sidebar({
   /** The open pull request for a branch, if any. */
   pullFor?: (ref: Ref) => PullRequest | undefined;
   onShowPull?: (n: number) => void;
+  /** Local repos: right-click a remote's heading (rename, change address, remove). */
+  onRemoteMenu?: (e: React.MouseEvent, remote: string) => void;
+  onAddRemote?: () => void;
 }) {
   const f = filter.trim().toLowerCase();
   const visible = (r: Ref) => !f || r.name.toLowerCase().includes(f);
@@ -65,9 +69,12 @@ export function Sidebar({
     locals.sort((a, b) =>
       Number(!!b.isDefault) - Number(!!a.isDefault) || Number(!!b.isHead) - Number(!!a.isHead) || (b.date ?? 0) - (a.date ?? 0) || a.name.localeCompare(b.name));
     const remoteGroups = new Map<string, Ref[]>();
+    // Every configured remote, even one with nothing fetched yet.
+    for (const r of repo.remotes ?? []) remoteGroups.set(r.name, []);
+    const names = [...remoteGroups.keys()].sort((a, b) => b.length - a.length);
     for (const r of repo.refs) {
       if (r.kind !== 'remote') continue;
-      const remote = r.name.split('/')[0];
+      const remote = names.find((n) => r.name.startsWith(n + '/')) ?? r.name.split('/')[0];
       if (!remoteGroups.has(remote)) remoteGroups.set(remote, []);
       remoteGroups.get(remote)!.push(r);
     }
@@ -167,11 +174,30 @@ export function Sidebar({
           {shownLocals.map((r) => item(r))}
           {!shownLocals.length && <li className="side-none">No matches</li>}
         </Section>
-        {[...remoteGroups.entries()].map(([remote, list]) => (
-          <Section key={remote} title={remote} count={list.length} icon={<IconCloud size={14} />} defaultOpen={remoteGroups.size === 1}>
-            {list.filter(visible).map((r) => item(r, r.name.slice(remote.length + 1)))}
-          </Section>
-        ))}
+        {[...remoteGroups.entries()].map(([remote, list]) => {
+          const url = repo.remotes?.find((x) => x.name === remote)?.url;
+          return (
+            <Section
+              key={remote}
+              title={remote}
+              count={list.length}
+              icon={<IconCloud size={14} />}
+              defaultOpen={remoteGroups.size === 1}
+              hint={[url, onRemoteMenu ? 'Right-click to rename, change the address or remove' : ''].filter(Boolean).join('\n') || undefined}
+              onMenu={onRemoteMenu ? (e) => onRemoteMenu(e, remote) : undefined}
+            >
+              {list.filter(visible).map((r) => item(r, r.name.slice(remote.length + 1)))}
+              {!list.length && <li className="side-none">Nothing fetched yet</li>}
+            </Section>
+          );
+        })}
+        {onAddRemote && (
+          <div className="side-add-row">
+            <button className="side-action" onClick={onAddRemote} disabled={busy} title="git remote add">
+              <IconPlus size={13} /> Add remote
+            </button>
+          </div>
+        )}
         {submodules.length > 0 && (
           <Section
             title="Submodules"
