@@ -1095,3 +1095,4 @@ label.check input { width: 15px; height: 15px; margin: 0; accent-color: var(--ac
 .log-line.debug { color: var(--muted); }
 .log-line mark { background: rgba(255, 181, 71, 0.35); color: inherit; border-radius: 2px; }
 .log-cut { padding: 6px 14px 8px 76px; font-family: var(--font, inherit); font-size: 12px; color: var(--text-2); }
+.side-add-row { padding: 2px 10px 6px; }

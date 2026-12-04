@@ -176,6 +176,11 @@ export interface LocalOps {
   pushBranch(remote: string, branch: string): Promise<{ output: string; via?: string }>;
   /** A fetch that never shows a login prompt (background refresh). */
   fetchQuiet(): Promise<void>;
+  /** Manage remotes: git remote add / remove / rename / set-url. */
+  addRemote(name: string, url: string): Promise<void>;
+  removeRemote(name: string): Promise<void>;
+  renameRemote(from: string, to: string): Promise<void>;
+  setRemoteUrl(name: string, url: string): Promise<void>;
 }
 
 export interface Provider {

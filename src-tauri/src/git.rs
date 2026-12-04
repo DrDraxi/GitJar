@@ -691,14 +691,97 @@ pub fn remote_access(root: &Path, offered: &[RemoteAuth], quiet: bool) -> Result
     Ok(out)
 }
 
-/// Point a remote at another address (switching between HTTPS and SSH).
+/// An address a remote may point at: https/http, SSH, git://, file:// or a
+/// folder path. Rejects options and `<transport>::` helpers (ext::…).
+fn remote_url_ok(url: &str) -> bool {
+    if url.is_empty() || url.starts_with('-') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    if let Some((transport, _)) = url.split_once("::") {
+        if !transport.contains('/') && !transport.contains('[') {
+            return false;
+        }
+    }
+    let lower = url.to_ascii_lowercase();
+    is_ssh_url(url)
+        || https_origin(url).is_some()
+        || ["http://", "git://", "file://"].iter().any(|p| lower.starts_with(p) && lower.len() > p.len())
+        // folder paths: /srv/repo.git, ../repo, C:\repo, C:/repo, \\server\share
+        || url.starts_with('/')
+        || url.starts_with('.')
+        || url.starts_with("\\\\")
+        || (url.len() > 2 && url.as_bytes()[0].is_ascii_alphabetic() && url.as_bytes()[1] == b':' && matches!(url.as_bytes()[2], b'\\' | b'/'))
+}
+
+/// A remote's name: what git accepts, minus slashes (they'd be confused with
+/// the branch part of "origin/main").
+fn assert_remote_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.contains('/') || name.ends_with('.') || name.ends_with(".lock") || assert_ref_name(name).is_err() {
+        return Err(ApiError::bad("That isn't a valid remote name"));
+    }
+    Ok(name)
+}
+
+fn remote_names(root: &Path) -> Result<Vec<String>> {
+    Ok(run(root, &["remote"])?.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+fn assert_remote_exists(root: &Path, name: &str) -> Result<()> {
+    if remote_names(root)?.iter().any(|n| n == name) {
+        Ok(())
+    } else {
+        Err(ApiError::bad(format!("No remote called {name}")))
+    }
+}
+
+/// Point a remote at another address (switching between HTTPS and SSH, or a
+/// moved repository).
 pub fn remote_set_url(root: &Path, name: &str, url: &str) -> Result<String> {
     let url = url.trim();
-    if !(is_ssh_url(url) || https_origin(url).is_some()) {
-        return Err(ApiError::bad("Only https:// and SSH addresses can be set here"));
+    if !remote_url_ok(url) {
+        return Err(ApiError::bad("That doesn't look like a repository address (https://…, git@host:path or a folder)"));
     }
     let name = assert_ref_name(name)?;
+    assert_remote_exists(root, name)?;
     run(root, &["remote", "set-url", "--", name, url])
+}
+
+/// `git remote add`.
+pub fn remote_add(root: &Path, name: &str, url: &str) -> Result<String> {
+    let url = url.trim();
+    let name = assert_remote_name(name)?;
+    if !remote_url_ok(url) {
+        return Err(ApiError::bad("That doesn't look like a repository address (https://…, git@host:path or a folder)"));
+    }
+    if remote_names(root)?.iter().any(|n| n == name) {
+        return Err(ApiError::bad(format!("There's already a remote called {name}")));
+    }
+    run(root, &["remote", "add", "--", name, url])
+}
+
+/// `git remote remove`: drops the remote, its remote-tracking branches and
+/// the upstream setting of local branches that tracked it. Nothing on the
+/// server changes.
+pub fn remote_remove(root: &Path, name: &str) -> Result<String> {
+    let name = assert_ref_name(name)?;
+    assert_remote_exists(root, name)?;
+    run(root, &["remote", "remove", "--", name])
+}
+
+/// `git remote rename`: moves its remote-tracking branches and the upstream
+/// setting of local branches along with it.
+pub fn remote_rename(root: &Path, from: &str, to: &str) -> Result<String> {
+    let from = assert_ref_name(from)?;
+    let to = assert_remote_name(to)?;
+    assert_remote_exists(root, from)?;
+    if from == to {
+        return Ok(String::new());
+    }
+    if remote_names(root)?.iter().any(|n| n == to) {
+        return Err(ApiError::bad(format!("There's already a remote called {to}")));
+    }
+    run(root, &["remote", "rename", "--", from, to])
 }
 
 pub fn fetch_all(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
@@ -1016,6 +1099,53 @@ mod clone_tests {
         assert!(run(&work, &["branch", "-r", "--list", "origin/gone"]).unwrap().trim().is_empty());
         assert!(delete_remote_branch(&work, "nope", "main", &[]).is_err());
         assert!(delete_remote_branch(&work, "origin", "-x", &[]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remote_urls() {
+        for ok in ["https://github.com/a/b.git", "git@github.com:a/b.git", "ssh://git@h:22/a", "http://h/a", "git://h/a", "file:///srv/a", "/srv/a.git", "../a", "C:\\repos\\a", "D:/a", "https://[::1]/a"] {
+            assert!(remote_url_ok(ok), "{ok}");
+        }
+        for bad in ["", "-upload-pack=x", "ext::sh -c x", "ext::x", "fd::3", "https://h/a b", "a\nb", "name", "http://"] {
+            assert!(!remote_url_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn add_rename_remove_remotes() {
+        let base = std::env::temp_dir().join(format!("gitjar-remotes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let server = base.join("server.git");
+        let work = base.join("work");
+        std::fs::create_dir_all(&base).unwrap();
+        run(&base, &["init", "--bare", "-q", "-b", "main", server.to_str().unwrap()]).unwrap();
+        run(&base, &["clone", "-q", server.to_str().unwrap(), work.to_str().unwrap()]).unwrap();
+        for a in [&["config", "user.email", "t@t"][..], &["config", "user.name", "t"], &["commit", "-q", "--allow-empty", "-m", "one"], &["push", "-q", "-u", "origin", "HEAD:main"]] {
+            run(&work, a).unwrap();
+        }
+        let url = server.to_str().unwrap();
+        remote_add(&work, "cloud", url).unwrap();
+        assert!(remote_add(&work, "cloud", url).is_err());
+        assert!(remote_add(&work, "a/b", url).is_err());
+        assert!(remote_add(&work, "x", "ext::sh -c touch% /tmp/pwned").is_err());
+        run(&work, &["fetch", "-q", "cloud"]).unwrap();
+        assert!(!run(&work, &["branch", "-r", "--list", "cloud/main"]).unwrap().trim().is_empty());
+
+        // Rename carries the tracking branches and upstream along.
+        remote_rename(&work, "origin", "upstream").unwrap();
+        assert_eq!(run(&work, &["config", "branch.main.remote"]).unwrap().trim(), "upstream");
+        assert!(remote_rename(&work, "upstream", "cloud").is_err());
+        assert!(remote_rename(&work, "nope", "x").is_err());
+
+        remote_set_url(&work, "cloud", "https://example.com/a/b.git").unwrap();
+        assert_eq!(run(&work, &["remote", "get-url", "cloud"]).unwrap().trim(), "https://example.com/a/b.git");
+        assert!(remote_set_url(&work, "nope", "https://example.com/a").is_err());
+
+        remote_remove(&work, "cloud").unwrap();
+        assert!(run(&work, &["branch", "-r", "--list", "cloud/main"]).unwrap().trim().is_empty());
+        assert_eq!(remote_names(&work).unwrap(), vec!["upstream".to_string()]);
+        assert!(remote_remove(&work, "cloud").is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 
