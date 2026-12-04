@@ -1,6 +1,6 @@
 [package]
 name = "gitjar"
-version = "0.10.0"
+version = "0.11.0"
 description = "A clean, fast git GUI for local repos, GitHub and GitLab"
 edition = "2021"
 default-run = "gitjar"
