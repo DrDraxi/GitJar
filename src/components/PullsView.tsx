@@ -3,11 +3,12 @@
 // whose diffs open in the middle like a commit's do).
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FileChange, Provider } from '../types';
-import type { MergeMethod, PullCheck, PullDetail, PullHost, PullRequest, RepoPullSettings } from '../lib/pulls';
+import type { DraftComment, MergeMethod, PullCheck, PullDetail, PullHost, PullRequest, PullReviews, RepoPullSettings, ReviewEvent, ReviewThread } from '../lib/pulls';
 import { fullDate, timeAgo } from '../lib/format';
 import { Avatar } from './Avatar';
 import { FileList } from './FileList';
-import { DiffView } from './DiffView';
+import { DiffView, type LineReview } from './DiffView';
+import { ReviewStateChip, reviewerVerdicts } from './ReviewComments';
 import { useDialogs } from './Menu';
 import { IconBranch, IconCheck, IconChevron, IconClose, IconComment, IconDot, IconExternal, IconMerge, IconPlus, IconPull, IconRefresh } from './icons';
 
@@ -102,6 +103,11 @@ export function PullsView({
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTick, setDetailTick] = useState(0);
   const [openFile, setOpenFile] = useState<FileChange | null>(null);
+  const [reviews, setReviews] = useState<{ n: number; data: PullReviews } | null>(null);
+  const [reviewsTick, setReviewsTick] = useState(0);
+  /** Line comments not sent yet, per pull request (kept while switching between them). */
+  const [drafts, setDrafts] = useState<Record<number, DraftComment[]>>({});
+  const [reviewBusy, setReviewBusy] = useState(false);
 
   // Nothing picked yet: the first in the list.
   useEffect(() => {
@@ -125,6 +131,76 @@ export function PullsView({
       cancelled = true;
     };
   }, [host, selected, detailTick]);
+
+  // Reviews and line comments load next to the detail.
+  useEffect(() => {
+    if (selected == null || !host.review) return;
+    let cancelled = false;
+    setReviews((r) => (r?.n === selected ? r : null));
+    host.review
+      .load(selected)
+      .then((data) => !cancelled && setReviews({ n: selected, data }))
+      .catch(() => !cancelled && setReviews({ n: selected, data: { reviews: [], threads: [] } }));
+    return () => {
+      cancelled = true;
+    };
+  }, [host, selected, detailTick, reviewsTick]);
+
+  const curReviews = reviews && reviews.n === selected ? reviews.data : null;
+  const curDrafts = useMemo(() => (selected != null ? drafts[selected] ?? [] : []), [drafts, selected]);
+  const sameSpot = (a: DraftComment, b: DraftComment) => a.path === b.path && a.side === b.side && a.line === b.line && a.body === b.body;
+
+  const lineReview: LineReview | undefined = useMemo(() => {
+    if (!host.review || selected == null || !detail || detail.number !== selected) return undefined;
+    const api = host.review;
+    const n = selected;
+    const sha = detail.headSha;
+    const run = async (fn: () => Promise<unknown>, ok?: string) => {
+      setReviewBusy(true);
+      try {
+        await fn();
+        if (ok) toast('ok', ok);
+        setReviewsTick((t) => t + 1);
+        return true;
+      } catch (e: any) {
+        toast('err', e.message || String(e));
+        return false;
+      } finally {
+        setReviewBusy(false);
+      }
+    };
+    return {
+      threads: curReviews?.threads ?? [],
+      drafts: curDrafts,
+      busy: reviewBusy,
+      addDraft: (c) => setDrafts((d) => ({ ...d, [n]: [...(d[n] ?? []), c] })),
+      removeDraft: (c) => setDrafts((d) => ({ ...d, [n]: (d[n] ?? []).filter((x) => !sameSpot(x, c)) })),
+      sendNow: (c) => run(() => api.single(n, c, sha), 'Comment posted'),
+      reply: (t: ReviewThread, body: string) => run(() => api.reply(n, t, body, sha)),
+    };
+  }, [host, selected, detail, curReviews, curDrafts, reviewBusy, toast]);
+
+  const submitReview = useCallback(
+    async (event: ReviewEvent, body: string) => {
+      if (!host.review || selected == null || !detail) return false;
+      const n = selected;
+      const comments = drafts[n] ?? [];
+      setReviewBusy(true);
+      try {
+        await host.review.submit(n, { event, body, comments, commitId: detail.headSha });
+        setDrafts((d) => ({ ...d, [n]: [] }));
+        toast('ok', event === 'APPROVE' ? `Approved #${n}` : event === 'REQUEST_CHANGES' ? `Requested changes on #${n}` : `Review sent on #${n}`);
+        setReviewsTick((t) => t + 1);
+        return true;
+      } catch (e: any) {
+        toast('err', e.message || String(e));
+        return false;
+      } finally {
+        setReviewBusy(false);
+      }
+    },
+    [host, selected, detail, drafts, toast],
+  );
 
   const refresh = useCallback(() => {
     setTick((t) => t + 1);
@@ -201,7 +277,7 @@ export function PullsView({
           </div>
         )}
         {openFile && detail && (
-          <DiffView file={openFile} provider={provider} active={active} onClose={() => setOpenFile(null)} context={`#${detail.number}`} />
+          <DiffView file={openFile} provider={provider} active={active} onClose={() => setOpenFile(null)} context={`#${detail.number}`} review={lineReview} />
         )}
       </main>
       <PullDetailPanel
@@ -218,6 +294,12 @@ export function PullsView({
         onChanged={changed}
         onReload={() => setDetailTick((t) => t + 1)}
         setDetail={setDetail}
+        reviews={curReviews}
+        canReview={!!host.review}
+        drafts={curDrafts}
+        reviewBusy={reviewBusy}
+        onSubmitReview={submitReview}
+        onDiscardDrafts={() => selected != null && setDrafts((d) => ({ ...d, [selected]: [] }))}
       />
     </>
   );
@@ -227,6 +309,7 @@ type Tab = 'overview' | 'commits' | 'files';
 
 function PullDetailPanel({
   host, detail, error, selected, activeFile, onOpenFile, toast, onShowCommit, onCheckout, onChanged, onReload, setDetail,
+  reviews, canReview, drafts, reviewBusy, onSubmitReview, onDiscardDrafts,
 }: {
   host: PullHost;
   detail: PullDetail | null;
@@ -240,8 +323,16 @@ function PullDetailPanel({
   onChanged: (opts?: { merged?: boolean }) => void;
   onReload: () => void;
   setDetail: (d: PullDetail) => void;
+  reviews: PullReviews | null;
+  canReview: boolean;
+  drafts: DraftComment[];
+  reviewBusy: boolean;
+  onSubmitReview: (event: ReviewEvent, body: string) => Promise<boolean>;
+  onDiscardDrafts: () => void;
 }) {
   const [tab, setTab] = useState<Tab>('overview');
+  const [reviewBody, setReviewBody] = useState('');
+  const [reviewEvent, setReviewEvent] = useState<ReviewEvent>('COMMENT');
   const [checks, setChecks] = useState<PullCheck[] | null>(null);
   const [settings, setSettings] = useState<RepoPullSettings | null>(null);
   const [method, setMethod] = useState<MergeMethod | null>(null);
@@ -361,6 +452,131 @@ function PullDetailPanel({
     }
   }
 
+  const openThreadFile = (t: ReviewThread) => {
+    const f = pr.files.find((x) => x.path === t.path);
+    if (f) onOpenFile(f);
+    else toast('err', `${t.path} isn’t in the listed files.`);
+  };
+
+  // Per-file comment counts for the Files tab.
+  const notes: Record<string, number> = {};
+  for (const t of reviews?.threads ?? []) notes[t.path] = (notes[t.path] ?? 0) + t.comments.length;
+  for (const d of drafts) notes[d.path] = (notes[d.path] ?? 0) + 1;
+
+  // Conversation: plain comments, reviews that say something, and line threads, oldest first.
+  type Item = { date: number; key: string; node: React.ReactNode };
+  const items: Item[] = pr.conversation.map((c) => ({
+    date: c.date,
+    key: 'c' + c.id,
+    node: (
+      <li key={'c' + c.id}>
+        <div className="pr-comment-head">
+          <Avatar name={c.author} url={c.avatarUrl} size={18} />
+          <b>{c.author}</b>
+          <span className="muted small" title={fullDate(c.date)}>{timeAgo(c.date)}</span>
+        </div>
+        <pre className="detail-body">{c.body}</pre>
+      </li>
+    ),
+  }));
+  for (const r of reviews?.reviews ?? []) {
+    if (r.state === 'commented' && !r.body.trim()) continue; // just the wrapper of line comments
+    items.push({
+      date: r.date,
+      key: 'r' + r.id,
+      node: (
+        <li key={'r' + r.id} className={'pr-review-item ' + r.state}>
+          <div className="pr-comment-head">
+            <Avatar name={r.author} url={r.avatarUrl} size={18} />
+            <b>{r.author}</b>
+            <ReviewStateChip state={r.state} />
+            <span className="muted small" title={fullDate(r.date)}>{timeAgo(r.date)}</span>
+          </div>
+          {r.body.trim() && <pre className="detail-body">{r.body.trim()}</pre>}
+        </li>
+      ),
+    });
+  }
+  for (const t of reviews?.threads ?? []) {
+    const first = t.comments[0];
+    items.push({
+      date: first.date,
+      key: 't' + t.id,
+      node: (
+        <li key={'t' + t.id} className="pr-thread-item">
+          <div className="pr-comment-head">
+            <Avatar name={first.author} url={first.avatarUrl} size={18} />
+            <b>{first.author}</b>
+            <button className="link-btn pr-thread-where" title="Show it in the diff" onClick={() => openThreadFile(t)}>
+              {t.path.split('/').pop()}:{t.line ?? t.originalLine}
+            </button>
+            {t.line == null && <span className="review-chip muted">Outdated</span>}
+            {t.resolved && <span className="review-chip muted">Resolved</span>}
+            <span className="muted small" title={fullDate(first.date)}>{timeAgo(first.date)}</span>
+          </div>
+          <pre className="detail-body">{first.body}</pre>
+          {t.comments.length > 1 && (
+            <button className="link-btn small" onClick={() => openThreadFile(t)}>
+              {t.comments.length - 1} repl{t.comments.length === 2 ? 'y' : 'ies'}
+            </button>
+          )}
+        </li>
+      ),
+    });
+  }
+  items.sort((a, b) => a.date - b.date);
+
+  const verdicts = reviews ? reviewerVerdicts(reviews.reviews) : [];
+  const needsBody = reviewEvent !== 'APPROVE' && !drafts.length;
+  async function sendReview() {
+    if (await onSubmitReview(reviewEvent, reviewBody.trim())) {
+      setReviewBody('');
+      setReviewEvent('COMMENT');
+    }
+  }
+  const reviewBox = canReview && pr.state !== 'merged' && (
+    <div className="pr-review-box">
+      <div className="pr-review-head">
+        <b>Review</b>
+        {drafts.length > 0 ? (
+          <span className="muted small">
+            {drafts.length} pending comment{drafts.length === 1 ? '' : 's'} ·{' '}
+            <button className="link-btn" onClick={onDiscardDrafts}>Discard</button>
+          </span>
+        ) : (
+          <span className="muted small">Add line comments from a file’s diff.</span>
+        )}
+      </div>
+      <textarea
+        rows={2}
+        placeholder={reviewEvent === 'APPROVE' ? 'Summary (optional)' : 'Summary'}
+        value={reviewBody}
+        onChange={(e) => setReviewBody(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !(needsBody && !reviewBody.trim())) {
+            e.preventDefault();
+            sendReview();
+          }
+        }}
+      />
+      <div className="pr-review-row">
+        <div className="seg small">
+          {([['COMMENT', 'Comment'], ['APPROVE', 'Approve'], ['REQUEST_CHANGES', 'Request changes']] as [ReviewEvent, string][]).map(([ev, label]) => (
+            <button key={ev} className={reviewEvent === ev ? 'on' : ''} onClick={() => setReviewEvent(ev)}>{label}</button>
+          ))}
+        </div>
+        <button
+          className="btn small primary"
+          disabled={reviewBusy || (needsBody && !reviewBody.trim())}
+          title={needsBody && !reviewBody.trim() ? 'Write a summary or add line comments first' : 'Ctrl+Enter'}
+          onClick={sendReview}
+        >
+          {reviewBusy ? <span className="loader tiny" /> : reviewEvent === 'APPROVE' ? <IconCheck size={13} /> : null} Submit
+        </button>
+      </div>
+    </div>
+  );
+
   const failing = checks?.filter((c) => c.state === 'failure').length ?? 0;
   const pending = checks?.filter((c) => c.state === 'pending').length ?? 0;
   const checksSummary = !checks
@@ -458,25 +674,28 @@ function PullDetailPanel({
             </div>
           )}
 
+          {verdicts.length > 0 && (
+            <div className="pr-reviewers">
+              <div className="pr-reviewers-head muted small">Reviewers</div>
+              {verdicts.map((r) => (
+                <span key={r.author} className="pr-reviewer" title={`${r.author}: ${r.state.replace('_', ' ')} ${timeAgo(r.date)}${r.stale ? ' (on an older commit)' : ''}`}>
+                  <Avatar name={r.author} url={r.avatarUrl} size={16} />
+                  <span className="pr-reviewer-name">{r.author}</span>
+                  <ReviewStateChip state={r.state} />
+                </span>
+              ))}
+            </div>
+          )}
+          {reviewBox}
+
           {pr.body.trim() ? <pre className="detail-body pr-body">{pr.body.trim()}</pre> : <div className="muted small pr-body-empty">No description.</div>}
 
           <div className="files-head">
             <span>Conversation</span>
-            <span className="muted">{pr.conversation.length}</span>
+            <span className="muted">{items.length}</span>
           </div>
-          {pr.conversation.length === 0 && <div className="muted small">No comments yet.</div>}
-          <ul className="pr-comments">
-            {pr.conversation.map((c) => (
-              <li key={c.id}>
-                <div className="pr-comment-head">
-                  <Avatar name={c.author} url={c.avatarUrl} size={18} />
-                  <b>{c.author}</b>
-                  <span className="muted small" title={fullDate(c.date)}>{timeAgo(c.date)}</span>
-                </div>
-                <pre className="detail-body">{c.body}</pre>
-              </li>
-            ))}
-          </ul>
+          {items.length === 0 && <div className="muted small">No comments yet.</div>}
+          <ul className="pr-comments">{items.map((it) => it.node)}</ul>
           <div className="pr-comment-box">
             <textarea
               placeholder="Leave a comment"
@@ -532,7 +751,8 @@ function PullDetailPanel({
             <span className="fstat"><span className="add">+{pr.additions}</span><span className="del">−{pr.deletions}</span></span>
           </div>
           {pr.filesTruncated && <div className="muted small pad-x">Not every file could be listed. See the rest on {host.label}.</div>}
-          <FileList files={pr.files} active={activeFile} onOpen={onOpenFile} />
+          {reviewBox}
+          <FileList files={pr.files} active={activeFile} onOpen={onOpenFile} notes={notes} />
         </>
       )}
     </aside>

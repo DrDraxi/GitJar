@@ -1,4 +1,5 @@
 import type { FileChange } from '../types';
+import { IconComment } from './icons';
 
 const LETTER: Record<FileChange['status'] | 'conflict', string> = {
   conflict: '!',
@@ -14,7 +15,13 @@ export function FileStatus({ status }: { status: FileChange['status'] | 'conflic
   return <span className={'fstatus ' + status} title={status}>{LETTER[status]}</span>;
 }
 
-export function FileList({ files, active, onOpen }: { files: FileChange[]; active?: string; onOpen: (f: FileChange) => void }) {
+export function FileList({ files, active, onOpen, notes }: {
+  files: FileChange[];
+  active?: string;
+  onOpen: (f: FileChange) => void;
+  /** Comment counts by path (pull request reviews). */
+  notes?: Record<string, number>;
+}) {
   if (!files.length) return <div className="muted small pad">No file changes.</div>;
   return (
     <ul className="file-list">
@@ -28,6 +35,7 @@ export function FileList({ files, active, onOpen }: { files: FileChange[]; activ
                 <span className="name">{f.path.slice(slash + 1)}</span>
                 {slash > 0 && <span className="dir">{f.path.slice(0, slash)}</span>}
               </span>
+              {notes?.[f.path] ? <span className="file-notes" title={`${notes[f.path]} comment${notes[f.path] === 1 ? '' : 's'}`}><IconComment size={11} /> {notes[f.path]}</span> : null}
               {f.submodule && <span className="badge" title="Submodule: the commit it points to changed">submodule</span>}
               {(f.additions > 0 || f.deletions > 0) && (
                 <span className="fstat">

@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import type { FileChange, Provider, SubmoduleLog } from '../types';
-import { parsePatch } from '../lib/diff';
+import { parsePatch, type DiffLine } from '../lib/diff';
+import type { DiffSide, DraftComment, ReviewThread } from '../lib/pulls';
+import { ReviewThreadBox, LineComposer, DraftBox } from './ReviewComments';
 import { buildPatch, canPickLines, hunkLines, type PatchMode } from '../lib/patch';
 import { timeAgo } from '../lib/format';
 import { IconClose, IconExternal, IconMinus, IconPlus, IconTrash } from './icons';
@@ -83,17 +85,62 @@ export interface Staging {
   onFile: (action: 'stage' | 'unstage' | 'discard') => void;
 }
 
-export function DiffView({ file, onClose, context, provider, active = true, staging, onInspect }: {
+/** Pull request line comments for the file shown. */
+export interface LineReview {
+  threads: ReviewThread[];
+  drafts: DraftComment[];
+  busy: boolean;
+  /** Can't comment (merged / closed, or the server has no reviews). */
+  readOnly?: boolean;
+  addDraft: (c: DraftComment) => void;
+  removeDraft: (c: DraftComment) => void;
+  /** Post one comment right away instead of with the review. */
+  sendNow: (c: DraftComment) => Promise<boolean>;
+  reply: (t: ReviewThread, body: string) => Promise<boolean>;
+}
+
+/** Where a comment on this diff line goes: deleted lines on the old side, the rest on the new one. */
+export function lineSpot(l: DiffLine): { side: DiffSide; line: number } | null {
+  if (l.type === 'del' && l.oldNo != null) return { side: 'LEFT', line: l.oldNo };
+  if ((l.type === 'add' || l.type === 'ctx') && l.newNo != null) return { side: 'RIGHT', line: l.newNo };
+  return null;
+}
+
+export function DiffView({ file, onClose, context, provider, active = true, staging, onInspect, review }: {
   file: FileChange; onClose: () => void; context: string; provider?: Provider; active?: boolean; staging?: Staging;
   /** Local repos: open blame / history for this file. */
   onInspect?: (tab: 'blame' | 'history') => void;
+  review?: LineReview;
 }) {
   const lines = useMemo(() => (file.patch ? parsePatch(file.patch) : []), [file]);
   const [limit, setLimit] = useState(PAGE);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [anchor, setAnchor] = useState<number | null>(null);
+  /** Line the comment box is open under. */
+  const [composing, setComposing] = useState<number | null>(null);
 
-  useEffect(() => setLimit(PAGE), [file.path]);
+  useEffect(() => {
+    setLimit(PAGE);
+    setComposing(null);
+  }, [file.path]);
+
+  // Threads and drafts by "side:line"; outdated threads (no line in this diff) go on top.
+  const { byLine, outdated } = useMemo(() => {
+    const byLine = new Map<string, { threads: ReviewThread[]; drafts: DraftComment[] }>();
+    const outdated: ReviewThread[] = [];
+    if (!review) return { byLine, outdated };
+    const spots = new Set(lines.map((l) => lineSpot(l)).filter(Boolean).map((s) => `${s!.side}:${s!.line}`));
+    const at = (k: string) => byLine.get(k) ?? (byLine.set(k, { threads: [], drafts: [] }), byLine.get(k)!);
+    for (const t of review.threads) {
+      if (t.path !== file.path) continue;
+      const k = `${t.side}:${t.line}`;
+      if (t.line == null || !spots.has(k)) outdated.push(t);
+      else at(k).threads.push(t);
+    }
+    for (const d of review.drafts) if (d.path === file.path) at(`${d.side}:${d.line}`).drafts.push(d);
+    return { byLine, outdated };
+  }, [review, lines, file.path]);
+  const canComment = !!review && !review.readOnly && !staging;
   // A new diff (after staging something) means new line numbers.
   useEffect(() => {
     setPicked(new Set());
@@ -211,6 +258,14 @@ export function DiffView({ file, onClose, context, provider, active = true, stag
         ) : (
           <table className={'diff-table' + (pickable ? ' pickable' : '')}>
             <tbody>
+              {outdated.length > 0 && (
+                <tr className="line-note outdated-notes">
+                  <td colSpan={3}>
+                    <div className="muted small">Comments on code that has changed since</div>
+                    {outdated.map((t) => <ReviewThreadBox key={t.id} thread={t} review={review!} outdated />)}
+                  </td>
+                </tr>
+              )}
               {pickable && (
                 <tr className="pick-hint"><td colSpan={3}>Click lines to pick them (Shift-click for a range), or use the buttons on each hunk.</td></tr>
               )}
@@ -241,13 +296,45 @@ export function DiffView({ file, onClose, context, provider, active = true, stag
                       </div>
                     </td>
                   </tr>
-                ) : (
-                  <tr key={i} className={l.type + (picked.has(i) ? ' picked' : '')} onMouseDown={(e) => e.shiftKey && e.preventDefault()} onClick={(e) => pickLine(e, i)}>
-                    <td className="ln">{l.oldNo ?? ''}</td>
-                    <td className="ln">{l.newNo ?? ''}</td>
-                    <td className="code"><span className="mark">{l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}</span>{l.text}</td>
-                  </tr>
-                ),
+                ) : (() => {
+                  const spot = review ? lineSpot(l) : null;
+                  const here = spot ? byLine.get(`${spot.side}:${spot.line}`) : undefined;
+                  return (
+                    <Fragment key={i}>
+                      <tr className={l.type + (picked.has(i) ? ' picked' : '') + (canComment && spot ? ' commentable' : '')} onMouseDown={(e) => e.shiftKey && e.preventDefault()} onClick={(e) => pickLine(e, i)}>
+                        <td className="ln">{l.oldNo ?? ''}</td>
+                        <td className="ln">
+                          {canComment && spot && (
+                            <button className="line-add" title="Comment on this line" onClick={(e) => { e.stopPropagation(); setComposing(i); }}>
+                              <IconPlus size={11} />
+                            </button>
+                          )}
+                          {l.newNo ?? ''}
+                        </td>
+                        <td className="code"><span className="mark">{l.type === 'add' ? '+' : l.type === 'del' ? '−' : ' '}</span>{l.text}</td>
+                      </tr>
+                      {here?.threads.map((t) => (
+                        <tr key={'t' + t.id} className="line-note"><td colSpan={3}><ReviewThreadBox thread={t} review={review!} /></td></tr>
+                      ))}
+                      {here?.drafts.map((d, k) => (
+                        <tr key={'d' + k} className="line-note"><td colSpan={3}><DraftBox draft={d} review={review!} /></td></tr>
+                      ))}
+                      {composing === i && spot && review && (
+                        <tr className="line-note">
+                          <td colSpan={3}>
+                            <LineComposer
+                              review={review}
+                              where={`${spot.side === 'LEFT' ? 'old ' : ''}line ${spot.line}`}
+                              onCancel={() => setComposing(null)}
+                              onDraft={(body) => { review.addDraft({ path: file.path, ...spot, body }); setComposing(null); }}
+                              onNow={async (body) => { if (await review.sendNow({ path: file.path, ...spot, body })) setComposing(null); }}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })(),
               )}
             </tbody>
           </table>
