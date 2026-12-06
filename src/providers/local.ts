@@ -122,7 +122,10 @@ export function localProvider(path: string): Provider {
       // Sign the request with the matching connection (falls back to the computer's git login).
       const creds = await remoteCredentials(remotes);
       try {
-        const r = await call<{ output: string; used: number | null }>(name, { path, opId: opts.opId, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
+        const r = await call<{ output: string; used: number | null }>(name, {
+          path, opId: opts.opId, mode: opts.mode ?? '', force: !!opts.force, expect: opts.expect ?? '',
+          remotes: creds.map(({ url, auths }) => ({ url, auths })),
+        });
         return { output: r.output, via: usedLabel(creds, r.used) };
       } catch (e: any) {
         if (isCancelled(e)) throw e;
@@ -215,6 +218,17 @@ export function splitWorkingCopy(w: {
 
 function localOps(path: string, remotes: () => { name: string; url: string }[]): LocalOps {
   const run = async (route: string, args: Record<string, unknown> = {}) => (await call<{ output: string }>(route, { path, ...args })).output;
+  /** A request that talks to a remote, signed with the matching connections. */
+  const signed = async (route: string, args: Record<string, unknown>) => {
+    const creds = await remoteCredentials(remotes());
+    try {
+      const r = await call<{ output: string; used: number | null }>(route, { path, ...args, remotes: creds.map(({ url, auths }) => ({ url, auths })) });
+      return { output: r.output, via: /already gone/.test(r.output) ? undefined : usedLabel(creds, r.used) };
+    } catch (e: any) {
+      if (isCancelled(e)) throw e;
+      throw new Error(explainRemoteError('push', e.message || String(e), creds));
+    }
+  };
   return {
     async workingCopy() {
       return splitWorkingCopy(await call('wip', { path }));
@@ -261,6 +275,9 @@ function localOps(path: string, remotes: () => { name: string; url: string }[]):
     deleteBranch: async (name, force) => void (await run('branch/delete', { name, force })),
     renameBranch: async (from, to) => void (await run('branch/rename', { from, to })),
     createTag: async (name, at) => void (await run('tag/create', { name, at })),
+    deleteTag: async (name) => void (await run('tag/delete', { name })),
+    pushTag: (remote, name, opId) => signed('tag/push', { remote, name, opId }),
+    deleteRemoteTag: (remote, name, opId) => signed('tag/delete-remote', { remote, name, opId }),
     openFile: async (file, reveal) => void (await run('open-file', { file, reveal })),
     addRemote: async (name, url) => void (await run('remote/add', { name, url })),
     removeRemote: async (name) => void (await run('remote/remove', { name })),

@@ -84,6 +84,8 @@ export interface ConfirmOpts {
   danger?: boolean;
   /** An optional checkbox; its value comes back as `checked`. */
   checkbox?: { label: string; initial?: boolean; hint?: string };
+  /** A second way to go ahead, left of the main button; picking it returns `alt: true`. */
+  alt?: { label: string; danger?: boolean; title?: string };
 }
 export interface PromptOpts extends ConfirmOpts {
   label?: string;
@@ -95,11 +97,11 @@ export interface PromptOpts extends ConfirmOpts {
 }
 
 type Pending =
-  | { kind: 'confirm'; opts: ConfirmOpts; resolve: (r: { checked: boolean } | null) => void }
+  | { kind: 'confirm'; opts: ConfirmOpts; resolve: (r: { checked: boolean; alt?: boolean } | null) => void }
   | { kind: 'prompt'; opts: PromptOpts; resolve: (r: { value: string; checked: boolean } | null) => void };
 
 const DialogCtx = createContext<{
-  confirm: (o: ConfirmOpts) => Promise<{ checked: boolean } | null>;
+  confirm: (o: ConfirmOpts) => Promise<{ checked: boolean; alt?: boolean } | null>;
   prompt: (o: PromptOpts) => Promise<{ value: string; checked: boolean } | null>;
 } | null>(null);
 
@@ -112,7 +114,7 @@ export function useDialogs() {
 export function DialogHost({ children }: { children: React.ReactNode }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const confirm = useCallback(
-    (opts: ConfirmOpts) => new Promise<{ checked: boolean } | null>((resolve) => setPending({ kind: 'confirm', opts, resolve })),
+    (opts: ConfirmOpts) => new Promise<{ checked: boolean; alt?: boolean } | null>((resolve) => setPending({ kind: 'confirm', opts, resolve })),
     [],
   );
   const prompt = useCallback(
@@ -146,6 +148,10 @@ function Dialog({ pending, done }: { pending: Pending; done: () => void }) {
 
   const cancel = () => {
     pending.resolve(null);
+    done();
+  };
+  const alt = () => {
+    if (pending.kind === 'confirm') pending.resolve({ checked, alt: true });
     done();
   };
   const ok = () => {
@@ -190,6 +196,9 @@ function Dialog({ pending, done }: { pending: Pending; done: () => void }) {
         )}
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={cancel}>Cancel</button>
+          {o.alt && pending.kind === 'confirm' && (
+            <button type="button" className={'btn' + (o.alt.danger ? ' danger' : '')} title={o.alt.title} onClick={alt}>{o.alt.label}</button>
+          )}
           <button ref={okRef} type="submit" className={'btn ' + (o.danger ? 'danger' : 'primary')} disabled={!canOk}>
             {o.confirm ?? 'OK'}
           </button>

@@ -1055,12 +1055,100 @@ pub fn fetch_all(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
 pub fn fetch_quiet(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
     run_remote(root, &["fetch", "--all", "--prune", "--quiet"], remotes, true)
 }
-pub fn pull(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
-    run_remote(root, &["pull", "--ff-only"], remotes, false)
+/// `mode`: "" fast-forwards only (fails when the branch and its upstream
+/// have diverged); "merge" merges the upstream in; "rebase" replays the local
+/// commits on top of it. Both of those stash uncommitted changes first and
+/// put them back after. A conflict stops git half-way, like a merge or rebase
+/// from the menu: the repo is left in that state to resolve or abort.
+pub fn pull(root: &Path, mode: &str, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    let args: &[&str] = match mode {
+        "" | "ff" => &["pull", "--ff-only"],
+        "merge" => &["pull", "--no-rebase", "--no-edit", "--autostash"],
+        "rebase" => &["pull", "--rebase", "--autostash"],
+        _ => return Err(ApiError::bad("Unknown pull mode")),
+    };
+    run_remote(root, args, remotes, false)
 }
 pub fn push(root: &Path, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
     run_remote(root, &["push"], remotes, false)
 }
+/// The checked-out branch's upstream: (branch, remote, ref on the remote).
+fn head_upstream(root: &Path) -> Result<(String, String, String)> {
+    let branch = run_ok(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).trim().to_string();
+    if branch.is_empty() {
+        return Err(ApiError::bad("No branch is checked out."));
+    }
+    let remote = run_ok(root, &["config", "--get", &format!("branch.{branch}.remote")]).trim().to_string();
+    let merge = run_ok(root, &["config", "--get", &format!("branch.{branch}.merge")]).trim().to_string();
+    if remote.is_empty() || remote == "." || merge.is_empty() {
+        return Err(ApiError::bad(format!("{branch} isn't tracking a branch on a remote yet. Push it normally first.")));
+    }
+    let remote = assert_remote_name(&remote)?.to_string();
+    if !merge.starts_with("refs/heads/") || assert_ref_name(&merge).is_err() {
+        return Err(ApiError::bad(format!("{branch} tracks {merge}, which GitJar can't force push to")));
+    }
+    Ok((branch, remote, merge))
+}
+
+/// Force push the checked-out branch to its upstream, replacing what's there,
+/// but only if the server's branch is still at `expect` (the commit the person
+/// saw when they chose to force push). Without `expect`, git's own
+/// remote-tracking ref is the lease. Someone else's newer commits are never
+/// overwritten: git refuses with "stale info" instead.
+pub fn push_force(root: &Path, expect: &str, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    let (branch, remote, merge) = head_upstream(root)?;
+    let lease = if expect.is_empty() {
+        format!("--force-with-lease={merge}")
+    } else {
+        if expect.len() < 7 || expect.len() > 64 || !expect.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(ApiError::bad("Invalid commit id"));
+        }
+        format!("--force-with-lease={merge}:{expect}")
+    };
+    // No "+" on the refspec: that would force without the lease.
+    let spec = format!("refs/heads/{branch}:{merge}");
+    match run_remote(root, &["push", &lease, &remote, &spec], remotes, false) {
+        Err(e) if e.message.contains("stale info") => Err(ApiError::bad(format!(
+            "{}\n\nThe branch on {remote} changed since GitJar last looked, so nothing was replaced. Fetch, check the new commits, then decide again.",
+            e.message.trim()
+        ))),
+        r => r,
+    }
+}
+
+fn tag_remote_args(root: &Path, remote: &str, name: &str) -> Result<(String, String)> {
+    let remote = assert_remote_name(remote)?;
+    assert_remote_exists(root, remote)?;
+    let name = assert_ref_name(name).map_err(|_| ApiError::bad("Invalid tag name"))?;
+    Ok((remote.to_string(), format!("refs/tags/{name}")))
+}
+
+/// Push one tag (`name`), or every local tag when `name` is empty.
+pub fn push_tag(root: &Path, remote: &str, name: &str, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    if name.is_empty() {
+        let remote = assert_remote_name(remote)?;
+        assert_remote_exists(root, remote)?;
+        return run_remote(root, &["push", remote, "--tags"], remotes, false);
+    }
+    let (remote, tag) = tag_remote_args(root, remote, name)?;
+    if run_ok(root, &["rev-parse", "--verify", "--quiet", &tag]).trim().is_empty() {
+        return Err(ApiError::bad(format!("There's no tag {name} here")));
+    }
+    let spec = format!("{tag}:{tag}");
+    run_remote(root, &["push", &remote, &spec], remotes, false)
+}
+
+/// Delete a tag on a remote. Already gone there counts as done.
+pub fn delete_remote_tag(root: &Path, remote: &str, name: &str, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
+    let (remote, tag) = tag_remote_args(root, remote, name)?;
+    match run_remote(root, &["push", &remote, "--delete", &tag], remotes, false) {
+        Err(e) if e.message.contains("remote ref does not exist") => {
+            Ok(RemoteOutput { output: format!("{name} was already gone from {remote}"), used: None })
+        }
+        r => r,
+    }
+}
+
 /// Publish one local branch to a remote and track it (`git push -u`), e.g.
 /// before opening a pull request for it.
 pub fn push_branch(root: &Path, remote: &str, branch: &str, remotes: &[RemoteAuth]) -> Result<RemoteOutput> {
@@ -1398,6 +1486,104 @@ mod clone_tests {
         assert!(run(&work, &["branch", "-r", "--list", "origin/gone"]).unwrap().trim().is_empty());
         assert!(delete_remote_branch(&work, "nope", "main", &[]).is_err());
         assert!(delete_remote_branch(&work, "origin", "-x", &[]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn diverged_setup(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("gitjar-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let server = base.join("server.git");
+        let work = base.join("work");
+        let other = base.join("other");
+        std::fs::create_dir_all(&base).unwrap();
+        run(&base, &["init", "--bare", "-q", "-b", "main", server.to_str().unwrap()]).unwrap();
+        run(&base, &["clone", "-q", server.to_str().unwrap(), work.to_str().unwrap()]).unwrap();
+        for a in [&["config", "user.email", "t@t"][..], &["config", "user.name", "t"], &["config", "commit.gpgsign", "false"]] {
+            run(&work, a).unwrap();
+        }
+        std::fs::write(work.join("a.txt"), "one\n").unwrap();
+        run(&work, &["add", "a.txt"]).unwrap();
+        run(&work, &["commit", "-q", "-m", "one"]).unwrap();
+        run(&work, &["push", "-q", "-u", "origin", "HEAD:main"]).unwrap();
+        run(&base, &["clone", "-q", server.to_str().unwrap(), other.to_str().unwrap()]).unwrap();
+        for a in [&["config", "user.email", "o@o"][..], &["config", "user.name", "o"], &["config", "commit.gpgsign", "false"]] {
+            run(&other, a).unwrap();
+        }
+        // Someone else pushes b.txt; we commit c.txt locally.
+        std::fs::write(other.join("b.txt"), "theirs\n").unwrap();
+        run(&other, &["add", "b.txt"]).unwrap();
+        run(&other, &["commit", "-q", "-m", "theirs"]).unwrap();
+        run(&other, &["push", "-q", "origin", "main"]).unwrap();
+        std::fs::write(work.join("c.txt"), "ours\n").unwrap();
+        run(&work, &["add", "c.txt"]).unwrap();
+        run(&work, &["commit", "-q", "-m", "ours"]).unwrap();
+        (base, server, work, other)
+    }
+
+    #[test]
+    fn pull_when_diverged() {
+        for mode in ["merge", "rebase"] {
+            let (base, _server, work, _) = diverged_setup(&format!("pull-{mode}"));
+            assert!(pull(&work, "", &[]).is_err(), "ff-only must refuse");
+            // Uncommitted work is stashed and put back.
+            std::fs::write(work.join("a.txt"), "dirty\n").unwrap();
+            pull(&work, mode, &[]).unwrap();
+            assert!(work.join("b.txt").exists() && work.join("c.txt").exists());
+            assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "dirty\n");
+            let parents = run(&work, &["log", "-1", "--format=%P"]).unwrap();
+            let n = parents.split_whitespace().count();
+            assert_eq!(n, if mode == "merge" { 2 } else { 1 }, "{mode}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+        assert!(pull(&std::env::temp_dir(), "squash", &[]).is_err());
+    }
+
+    #[test]
+    fn force_push_with_lease() {
+        let (base, server, work, other) = diverged_setup("force");
+        // Our tracking ref still shows the old commit: the lease is stale.
+        let seen = run(&work, &["rev-parse", "origin/main"]).unwrap().trim().to_string();
+        let e = push_force(&work, &seen, &[]).err().expect("stale lease must fail");
+        assert!(e.message.contains("changed since GitJar last looked"), "{}", e.message);
+        assert!(push_force(&work, "", &[]).is_err());
+        assert!(push_force(&work, "zz", &[]).is_err());
+        // After fetching, the lease matches the server and the push replaces it.
+        run(&work, &["fetch", "-q"]).unwrap();
+        let seen = run(&work, &["rev-parse", "origin/main"]).unwrap().trim().to_string();
+        push_force(&work, &seen, &[]).unwrap();
+        assert_eq!(run(&server, &["rev-parse", "main"]).unwrap(), run(&work, &["rev-parse", "HEAD"]).unwrap());
+        // Someone pushes again; a force with the old lease is refused.
+        run(&other, &["pull", "-q", "--rebase"]).ok();
+        run(&other, &["fetch", "-q"]).unwrap();
+        run(&other, &["reset", "-q", "--hard", "origin/main"]).unwrap();
+        run(&other, &["commit", "-q", "--allow-empty", "-m", "again"]).unwrap();
+        run(&other, &["push", "-q", "origin", "main"]).unwrap();
+        run(&work, &["commit", "-q", "--allow-empty", "--amend", "-m", "ours2"]).unwrap();
+        assert!(push_force(&work, &seen, &[]).is_err());
+        // Detached HEAD / no upstream.
+        run(&work, &["checkout", "-q", "--detach"]).unwrap();
+        assert!(push_force(&work, "", &[]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn push_and_delete_tags() {
+        let (base, server, work, _) = diverged_setup("tags");
+        run(&work, &["tag", "v1"]).unwrap();
+        run(&work, &["tag", "v2"]).unwrap();
+        push_tag(&work, "origin", "v1", &[]).unwrap();
+        assert_eq!(run(&server, &["tag"]).unwrap().trim(), "v1");
+        assert!(push_tag(&work, "origin", "nope", &[]).is_err());
+        assert!(push_tag(&work, "origin", "-x", &[]).is_err());
+        assert!(push_tag(&work, "nope", "v1", &[]).is_err());
+        push_tag(&work, "origin", "", &[]).unwrap();
+        assert_eq!(run(&server, &["tag"]).unwrap().split_whitespace().count(), 2);
+        delete_remote_tag(&work, "origin", "v1", &[]).unwrap();
+        assert_eq!(run(&server, &["tag"]).unwrap().trim(), "v2");
+        delete_remote_tag(&work, "origin", "v1", &[]).unwrap();
+        crate::worktree::tag_delete(&work, "v2").unwrap();
+        assert!(!run(&work, &["tag"]).unwrap().contains("v2"));
+        assert!(crate::worktree::tag_delete(&work, "-d").is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 
