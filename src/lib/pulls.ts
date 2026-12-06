@@ -1,4 +1,5 @@
-// Pull requests on GitHub and Gitea / Forgejo: list, read, open, merge, close.
+// Pull requests on GitHub and Gitea / Forgejo: list, read, open, merge, close,
+// and review (line comments, approve, request changes).
 // Works for a repo browsed on the server and for a local clone whose remote
 // points at one (matched the same way fetch / pull / push pick a connection).
 // Requests go straight to the server's REST API with the connections' tokens,
@@ -66,6 +67,71 @@ export interface PullDetail extends PullRequest {
   closedAt?: number;
 }
 
+// ------------------------------------------------------------------ reviews
+
+/** Which side of the diff a line comment sits on: the old file (deleted lines) or the new one. */
+export type DiffSide = 'LEFT' | 'RIGHT';
+export type ReviewState = 'approved' | 'changes_requested' | 'commented' | 'dismissed' | 'pending';
+export type ReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+
+export interface PullReview {
+  id: number;
+  author: string;
+  avatarUrl?: string;
+  state: ReviewState;
+  body: string;
+  date: number;
+  /** Given on an older commit than the branch has now. */
+  stale?: boolean;
+}
+
+export interface ReviewComment {
+  id: number;
+  author: string;
+  avatarUrl?: string;
+  body: string;
+  date: number;
+}
+
+/** Comments on one line of one file: the first one and its replies. */
+export interface ReviewThread {
+  /** The first comment's id (GitHub replies go to it). */
+  id: number;
+  path: string;
+  side: DiffSide;
+  /** Line in the current diff; null when the code moved on (outdated). */
+  line: number | null;
+  /** Line it was written on. */
+  originalLine: number;
+  /** The few diff lines it was written against, for outdated ones. */
+  hunk?: string;
+  resolved?: boolean;
+  comments: ReviewComment[];
+}
+
+/** A line comment not sent yet: goes out with the review. */
+export interface DraftComment {
+  path: string;
+  side: DiffSide;
+  line: number;
+  body: string;
+}
+
+export interface PullReviews {
+  reviews: PullReview[];
+  threads: ReviewThread[];
+}
+
+export interface ReviewApi {
+  load(n: number): Promise<PullReviews>;
+  /** Send a review: a verdict, an optional summary and the pending line comments. */
+  submit(n: number, o: { event: ReviewEvent; body: string; comments: DraftComment[]; commitId: string }): Promise<void>;
+  /** Answer in an existing thread. */
+  reply(n: number, thread: ReviewThread, body: string, commitId: string): Promise<ReviewComment>;
+  /** One line comment on its own, without a review around it. */
+  single(n: number, c: DraftComment, commitId: string): Promise<void>;
+}
+
 export interface RepoPullSettings {
   methods: MergeMethod[];
   /** The server deletes the branch after merging by itself. */
@@ -92,6 +158,8 @@ export interface PullHost {
   comment(n: number, body: string): Promise<PullComment>;
   deleteBranch(branch: string): Promise<void>;
   newUrl(head: string, base: string): string;
+  /** Reviews and line comments, where the server has them. */
+  review?: ReviewApi;
 }
 
 /** The server and repo a local clone's remote points at (https or SSH). */
@@ -268,6 +336,64 @@ export function githubPulls(owner: string, repo: string): PullHost {
     draft: 'It’s a draft. Mark it ready for review on GitHub before merging.',
   };
 
+
+  const toRC = (c: any): ReviewComment => ({ id: c.id, author: c.user?.login ?? 'ghost', avatarUrl: c.user?.avatar_url, body: c.body || '', date: date(c.created_at) });
+  const GH_STATE: Record<string, ReviewState> = { APPROVED: 'approved', CHANGES_REQUESTED: 'changes_requested', COMMENTED: 'commented', DISMISSED: 'dismissed', PENDING: 'pending' };
+
+  const review: ReviewApi = {
+    async load(n) {
+      const pages = async (path: string) => {
+        const out: any[] = [];
+        for (let page = 1; page <= 5; page++) {
+          const got = await req<any[]>('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+          out.push(...(got || []));
+          if (!got || got.length < 100) break;
+        }
+        return out;
+      };
+      const [reviews, comments] = await Promise.all([pages(`${base}/pulls/${n}/reviews`), pages(`${base}/pulls/${n}/comments`)]);
+      const threads = new Map<number, ReviewThread>();
+      const sorted = [...comments].sort((a, b) => date(a.created_at) - date(b.created_at));
+      for (const c of sorted) {
+        const root = c.in_reply_to_id && threads.get(c.in_reply_to_id);
+        if (root) {
+          root.comments.push(toRC(c));
+          continue;
+        }
+        if (c.in_reply_to_id) continue; // a reply whose first comment is gone
+        threads.set(c.id, {
+          id: c.id,
+          path: c.path,
+          side: c.side === 'LEFT' ? 'LEFT' : 'RIGHT',
+          line: c.line ?? null,
+          originalLine: c.original_line ?? c.line ?? 0,
+          hunk: c.diff_hunk || undefined,
+          comments: [toRC(c)],
+        });
+      }
+      return {
+        reviews: reviews
+          .filter((r) => r.state !== 'PENDING')
+          .map((r) => ({ id: r.id, author: r.user?.login ?? 'ghost', avatarUrl: r.user?.avatar_url, state: GH_STATE[r.state] ?? 'commented', body: r.body || '', date: date(r.submitted_at) })),
+        threads: [...threads.values()],
+      };
+    },
+    async submit(n, o) {
+      await req('POST', `${base}/pulls/${n}/reviews`, {
+        commit_id: o.commitId || undefined,
+        event: o.event,
+        body: o.body || undefined,
+        comments: o.comments.length ? o.comments.map((c) => ({ path: c.path, line: c.line, side: c.side, body: c.body })) : undefined,
+      });
+    },
+    async reply(n, thread, body) {
+      return toRC(await req<any>('POST', `${base}/pulls/${n}/comments/${thread.id}/replies`, { body }));
+    },
+    async single(n, c, commitId) {
+      await req('POST', `${base}/pulls/${n}/comments`, { body: c.body, commit_id: commitId, path: c.path, line: c.line, side: c.side });
+    },
+  };
+
   let settings: Promise<RepoPullSettings> | null = null;
 
   return {
@@ -364,6 +490,7 @@ export function githubPulls(owner: string, repo: string): PullHost {
       await req('DELETE', `${base}/git/refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`);
     },
     newUrl: (head, baseBranch) => `${web}/compare/${encodeURIComponent(baseBranch)}...${encodeURIComponent(head)}?expand=1`,
+    review,
   };
 }
 
@@ -413,6 +540,70 @@ export function giteaPulls(host: string, owner: string, repo: string): PullHost 
     subject: (c.commit?.message || '').split('\n')[0],
     avatarUrl: c.author?.avatar_url || undefined,
   });
+
+
+  const toRC = (c: any): ReviewComment => ({ id: c.id, author: c.user?.login ?? 'ghost', avatarUrl: c.user?.avatar_url || undefined, body: c.body || '', date: date(c.created_at || c.submitted_at) });
+  const GT_STATE: Record<string, ReviewState> = { APPROVED: 'approved', REQUEST_CHANGES: 'changes_requested', COMMENT: 'commented', PENDING: 'pending' };
+  // Gitea takes a new-side line as new_position and an old-side one as old_position.
+  const pos = (c: DraftComment) => ({ path: c.path, body: c.body, new_position: c.side === 'RIGHT' ? c.line : 0, old_position: c.side === 'LEFT' ? c.line : 0 });
+
+  const review: ReviewApi = {
+    async load(n) {
+      const reviews = ((await req<any[]>('GET', `${base}/pulls/${n}/reviews?limit=50`)) || []).filter((r) => r.state !== 'REQUEST_REVIEW');
+      const withComments = reviews.filter((r) => r.comments_count > 0);
+      const lists = await Promise.all(withComments.map((r) => req<any[]>('GET', `${base}/pulls/${n}/reviews/${r.id}/comments`).catch(() => [])));
+      // Gitea has no reply links: comments on the same line of the same file form a thread.
+      const threads = new Map<string, ReviewThread>();
+      const all = lists.flat().sort((a, b) => date(a.created_at) - date(b.created_at));
+      for (const c of all) {
+        const side: DiffSide = c.position ? 'RIGHT' : 'LEFT';
+        const line: number = c.position || c.original_position || 0;
+        const key = `${c.path}\0${side}\0${line}`;
+        const t = threads.get(key);
+        if (t) {
+          t.comments.push(toRC(c));
+          if (c.resolver) t.resolved = true;
+          continue;
+        }
+        threads.set(key, { id: c.id, path: c.path, side, line, originalLine: line, hunk: c.diff_hunk || undefined, resolved: !!c.resolver, comments: [toRC(c)] });
+      }
+      return {
+        reviews: reviews
+          .filter((r) => r.state !== 'PENDING')
+          .map((r) => ({
+            id: r.id,
+            author: r.user?.login ?? r.team?.name ?? 'ghost',
+            avatarUrl: r.user?.avatar_url || undefined,
+            state: r.dismissed ? 'dismissed' : GT_STATE[r.state] ?? 'commented',
+            body: r.body || '',
+            date: date(r.submitted_at),
+            stale: !!r.stale,
+          })),
+        threads: [...threads.values()],
+      };
+    },
+    async submit(n, o) {
+      await req('POST', `${base}/pulls/${n}/reviews`, {
+        event: o.event === 'APPROVE' ? 'APPROVED' : o.event,
+        body: o.body,
+        commit_id: o.commitId || undefined,
+        comments: o.comments.map(pos),
+      });
+    },
+    async reply(n, thread, body, commitId) {
+      // A comment-only review with one comment on the same line lands in the same thread.
+      const r = await req<any>('POST', `${base}/pulls/${n}/reviews`, {
+        event: 'COMMENT',
+        body: '',
+        commit_id: commitId || undefined,
+        comments: [pos({ path: thread.path, side: thread.side, line: thread.line ?? thread.originalLine, body })],
+      });
+      return { id: r?.id ?? Date.now(), author: r?.user?.login ?? '', avatarUrl: r?.user?.avatar_url || undefined, body, date: date(r?.submitted_at) || Date.now() };
+    },
+    async single(n, c, commitId) {
+      await req('POST', `${base}/pulls/${n}/reviews`, { event: 'COMMENT', body: '', commit_id: commitId || undefined, comments: [pos(c)] });
+    },
+  };
 
   let settings: Promise<RepoPullSettings> | null = null;
 
@@ -497,5 +688,6 @@ export function giteaPulls(host: string, owner: string, repo: string): PullHost 
       await req('DELETE', `${base}/branches/${branch.split('/').map(encodeURIComponent).join('/')}`);
     },
     newUrl: (head, baseBranch) => `${web}/compare/${encodeURIComponent(baseBranch)}...${encodeURIComponent(head)}`,
+    review,
   };
 }
