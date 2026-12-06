@@ -161,6 +161,19 @@ export interface LocalOps {
   deleteBranch(name: string, force: boolean): Promise<void>;
   renameBranch(from: string, to: string): Promise<void>;
   createTag(name: string, at: string): Promise<void>;
+  /** A conflicted file's base / ours / theirs versions and the file on disk. */
+  conflictVersions(file: string): Promise<ConflictFile>;
+  /** Write the resolved text; mark: also stage it (resolved). */
+  saveResolution(file: string, content: string, mark: boolean): Promise<void>;
+  /** Put the original conflict markers back (with the base section). */
+  restartConflict(file: string): Promise<void>;
+  /** Open an external merge tool and wait for it to close. tool '' = git's merge.tool. */
+  mergeTool(file: string, tool: string): Promise<{ output: string; resolved: boolean }>;
+  /** Commit identity and signing, as this repo sets them and as inherited. */
+  commitConfig(): Promise<CommitConfig>;
+  setCommitConfig(set: Partial<Record<keyof CommitConfig, string>>): Promise<CommitConfig>;
+  /** Authors and co-authors of recent commits, most active first. */
+  people(): Promise<Person[]>;
   /** Open a repo file in its default app, or show it in the file manager. */
   openFile(path: string, reveal: boolean): Promise<void>;
   /** The index as a tree id, to undo a stage / unstage exactly. */
@@ -212,4 +225,42 @@ export interface Provider {
   local?: LocalOps;
   /** Remote repos: how to clone it, with the token that worked for loading it. */
   cloneSource?(): Promise<CloneSource>;
+}
+
+export interface ConflictSide {
+  /** undefined: the file doesn't exist on this side (added or deleted). */
+  text?: string;
+  binary: boolean;
+}
+
+export interface ConflictFile {
+  path: string;
+  base: ConflictSide;
+  ours: ConflictSide;
+  theirs: ConflictSide;
+  merged: ConflictSide;
+  configuredTool?: string;
+}
+
+/** A git config value set in the repo itself, and what applies without it. */
+export interface ConfigValue {
+  local: string;
+  inherited: string;
+}
+
+export interface CommitConfig {
+  name: ConfigValue;
+  email: ConfigValue;
+  /** commit.gpgsign */
+  sign: ConfigValue;
+  /** gpg.format: openpgp | ssh | x509 */
+  format: ConfigValue;
+  /** user.signingkey */
+  key: ConfigValue;
+}
+
+export interface Person {
+  name: string;
+  email: string;
+  commits: number;
 }

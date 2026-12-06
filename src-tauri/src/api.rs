@@ -72,6 +72,21 @@ fn dispatch_inner(route: &str, args: &Value) -> Result<Value> {
         "commit-changes" => out(wt::commit(&repo()?, opt(args, "message"), flag(args, "amend"))),
         "last-message" => Ok(json!({ "message": wt::last_message(&repo()?) })),
         "resolve" => out(wt::resolve(&repo()?, &paths(args), s(args, "how")?)),
+        "conflict/versions" => to_json(crate::conflicts::versions(&repo()?, s(args, "file")?)?),
+        "conflict/save" => out(crate::conflicts::save(&repo()?, s(args, "file")?, s(args, "content")?, flag(args, "mark"))),
+        "conflict/restart" => out(crate::conflicts::restart(&repo()?, s(args, "file")?)),
+        "conflict/mergetool" => {
+            let root = repo()?;
+            let file = s(args, "file")?;
+            let output = crate::conflicts::launch(&root, file, opt(args, "tool"))?;
+            Ok(json!({ "output": output, "resolved": !crate::conflicts::still_conflicted(&root, file) }))
+        }
+        "commit-config" => to_json(crate::commit_config::get_config(&repo()?)),
+        "commit-config/set" => {
+            let u: crate::commit_config::Update = serde_json::from_value(args.get("set").cloned().unwrap_or_default()).map_err(|e| ApiError::bad(e.to_string()))?;
+            to_json(crate::commit_config::set_config(&repo()?, &u)?)
+        }
+        "people" => to_json(crate::commit_config::people(&repo()?)),
         "open-file" => out(wt::open_file(&repo()?, s(args, "file")?, flag(args, "reveal"))),
         "ignore" => out(wt::ignore(&repo()?, s(args, "file")?)),
         "stash/list" => to_json(wt::stash_list(&repo()?)),
