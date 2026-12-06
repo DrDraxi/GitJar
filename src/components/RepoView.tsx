@@ -1217,16 +1217,16 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     if (ops) add(A, 'addremote', 'Add remote…', () => setAddingRemote(true), { icon: <IconCloud size={14} />, keywords: 'git remote add upstream fork mirror origin' });
     if (provider.checkAccess && remotesKey) add(A, 'access', 'Check pull and push access', () => setAccess({}), { icon: <IconKey size={14} /> });
     if (pullHost) {
-      add(A, 'pulls', view === 'pulls' ? 'Show history' : 'Show pull requests', () => setView(view === 'pulls' ? 'history' : 'pulls'), { icon: <IconPull size={14} />, keywords: 'pr pull request merge request', hint: openPulls?.length ? `${openPulls.length} open` : undefined });
-      add(A, 'newpull', 'New pull request…', () => setCreatePull({}), { icon: <IconPlus size={14} />, keywords: 'pr create open pull request' });
+      add(A, 'pulls', view === 'pulls' ? 'Show history' : pullHost.kind === 'gitlab' ? 'Show merge requests' : 'Show pull requests', () => setView(view === 'pulls' ? 'history' : 'pulls'), { icon: <IconPull size={14} />, keywords: 'pr pull request merge request', hint: openPulls?.length ? `${openPulls.length} open` : undefined });
+      add(A, 'newpull', pullHost.kind === 'gitlab' ? 'New merge request…' : 'New pull request…', () => setCreatePull({}), { icon: <IconPlus size={14} />, keywords: 'pr create open pull request' });
     }
     if (issueHost) {
       add(A, 'issues', view === 'issues' ? 'Show history' : 'Show issues', () => setView(view === 'issues' ? 'history' : 'issues'), { icon: <IconIssue size={14} />, keywords: 'issue bug ticket', hint: issues.list?.length ? `${issues.list.length} open` : undefined });
       add(A, 'newissue', 'New issue…', () => setCreateIssue(true), { icon: <IconPlus size={14} />, keywords: 'issue bug report create open' });
     }
     if (actionsHost) {
-      add(A, 'actions', view === 'actions' ? 'Show history' : 'Show Actions (workflow runs)', () => setView(view === 'actions' ? 'history' : 'actions'), { icon: <IconActions size={14} />, keywords: 'ci actions workflow runs builds jobs logs' });
-      add(A, 'dispatch', 'Run workflow…', () => (setView('actions'), setDispatchTick((t) => t + 1)), { icon: <IconPlay size={14} />, keywords: 'ci actions workflow_dispatch trigger start' });
+      add(A, 'actions', view === 'actions' ? 'Show history' : actionsHost.kind === 'gitlab' ? 'Show pipelines' : 'Show Actions (workflow runs)', () => setView(view === 'actions' ? 'history' : 'actions'), { icon: <IconActions size={14} />, keywords: 'ci actions workflow runs builds jobs logs' });
+      add(A, 'dispatch', actionsHost.kind === 'gitlab' ? 'Run pipeline…' : 'Run workflow…', () => (setView('actions'), setDispatchTick((t) => t + 1)), { icon: <IconPlay size={14} />, keywords: 'ci actions workflow_dispatch trigger start pipeline' });
       if (actionsHost.can.deployments) add(A, 'deployments', 'Show deployments', () => (setView('actions'), setActionsSection('deployments')), { icon: <IconActions size={14} />, keywords: 'environments deploy release' });
     }
     add(A, 'reload', 'Reload', () => load(true), { icon: <IconRefresh size={14} />, keywords: 'refresh' });
@@ -1323,8 +1323,8 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             <div className="seg small view-seg" role="tablist">
               <button className={view === 'history' ? 'on' : ''} onClick={() => setView('history')} title="Commit history">History</button>
               {pullHost && (
-                <button className={view === 'pulls' ? 'on' : ''} onClick={() => setView('pulls')} title={`Pull requests on ${pullHost.label}${pullsError ? `\n${pullsError}` : ''}`}>
-                  <IconPull size={13} /> Pull requests
+                <button className={view === 'pulls' ? 'on' : ''} onClick={() => setView('pulls')} title={`${pullHost.kind === 'gitlab' ? 'Merge' : 'Pull'} requests on ${pullHost.label}${pullsError ? `\n${pullsError}` : ''}`}>
+                  <IconPull size={13} /> {pullHost.kind === 'gitlab' ? 'Merge' : 'Pull'} requests
                   {!!openPulls?.length && <span className="seg-count">{openPulls.length}{openPulls.length >= 100 ? '+' : ''}</span>}
                 </button>
               )}
@@ -1336,8 +1336,8 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               )}
               {actionsHost && (
                 <button className={view === 'actions' ? 'on' : ''} onClick={() => setView('actions')}
-                  title={`Workflow runs on ${actionsHost.label}${branchRun ? `\nLatest on ${branchRun.branch}: ${branchRun.name} #${branchRun.number}, ${branchRun.state}` : ''}`}>
-                  <IconActions size={13} /> Actions
+                  title={`${actionsHost.kind === 'gitlab' ? 'Pipelines' : 'Workflow runs'} on ${actionsHost.label}${branchRun ? `\nLatest on ${branchRun.branch}: ${branchRun.name} #${branchRun.number}, ${branchRun.state}` : ''}`}>
+                  <IconActions size={13} /> {actionsHost.kind === 'gitlab' ? 'Pipelines' : 'Actions'}
                   {branchRun && <RunStateIcon state={branchRun.state} size={12} />}
                 </button>
               )}

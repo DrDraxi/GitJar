@@ -4,6 +4,7 @@
 // points at), and use the same token handling.
 import { GITHUB_HOST } from './connections';
 import { client, type PullHost } from './pulls';
+import { gitlabIssues } from './gitlab';
 
 export type IssueState = 'open' | 'closed';
 /** GitHub tells "done" from "won't do"; Gitea only has closed. */
@@ -56,7 +57,7 @@ export interface IssueDetail extends Issue {
 }
 
 export interface IssueHost {
-  kind: 'github' | 'gitea';
+  kind: 'github' | 'gitea' | 'gitlab';
   host: string;
   owner: string;
   repo: string;
@@ -84,6 +85,7 @@ export interface IssueHost {
 /** Issues live next to the pull requests. */
 export function issueHostFor(p: PullHost | null): IssueHost | null {
   if (!p) return null;
+  if (p.kind === 'gitlab') return gitlabIssues(p.host, `${p.owner}/${p.repo}`);
   return p.kind === 'github' ? githubIssues(p.owner, p.repo) : giteaIssues(p.host, p.owner, p.repo);
 }
 

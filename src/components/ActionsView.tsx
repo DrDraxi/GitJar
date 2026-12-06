@@ -201,8 +201,8 @@ export function ActionsView({
   );
 
   const runButton = (
-    <button className="btn small primary" onClick={() => setDispatch({ workflow: section === 'workflows' ? selWorkflow ?? undefined : wf ?? undefined })} title="Start a workflow that has a workflow_dispatch trigger">
-      <IconPlay size={13} /> Run workflow
+    <button className="btn small primary" onClick={() => setDispatch({ workflow: section === 'workflows' ? selWorkflow ?? undefined : wf ?? undefined })} title={host.kind === 'gitlab' ? 'Start a new pipeline on a branch' : 'Start a workflow that has a workflow_dispatch trigger'}>
+      <IconPlay size={13} /> {host.kind === 'gitlab' ? 'Run pipeline' : 'Run workflow'}
     </button>
   );
 
@@ -301,8 +301,8 @@ export function ActionsView({
         ) : !shown.length ? (
           <div className="center-msg muted">
             <IconActions size={28} />
-            <span>{query ? 'No runs match the search.' : filter.workflow || filter.branch || filter.status !== 'all' ? 'No runs match these filters.' : 'No workflow runs yet.'}</span>
-            {!query && workflows && workflows.length > 0 && <button className="btn" onClick={() => setDispatch({ workflow: wf ?? undefined })}><IconPlay size={13} /> Run workflow</button>}
+            <span>{query ? 'No runs match the search.' : filter.workflow || filter.branch || filter.status !== 'all' ? 'No runs match these filters.' : host.kind === 'gitlab' ? 'No pipelines yet.' : 'No workflow runs yet.'}</span>
+            {!query && workflows && workflows.length > 0 && <button className="btn" onClick={() => setDispatch({ workflow: wf ?? undefined })}><IconPlay size={13} /> {host.kind === 'gitlab' ? 'Run pipeline' : 'Run workflow'}</button>}
           </div>
         ) : (
           <div className="pr-list">
@@ -848,7 +848,7 @@ function WorkflowPanel({ host, workflow: w, toast, onChanged, onRun, onShowRuns,
       <h2 className="detail-subject">{w.name}</h2>
       <div className="pr-meta muted small mono">{w.path}</div>
       <div className="pr-actions-row">
-        <button className="btn small primary" disabled={!on} onClick={onRun} title={on ? 'Start it by hand (needs a workflow_dispatch trigger)' : 'Turn it on first'}><IconPlay size={12} /> Run workflow</button>
+        <button className="btn small primary" disabled={!on} onClick={onRun} title={on ? (host.kind === 'gitlab' ? 'Start a new pipeline' : 'Start it by hand (needs a workflow_dispatch trigger)') : 'Turn it on first'}><IconPlay size={12} /> {host.kind === 'gitlab' ? 'Run pipeline' : 'Run workflow'}</button>
         {host.can.toggle && (
           <button className="btn small" disabled={busy} onClick={toggle} title={on ? 'Stop it from running on any trigger until turned on again' : 'Let it run again'}>
             {busy ? <span className="loader tiny" /> : null} {on ? 'Turn off' : 'Turn on'}
