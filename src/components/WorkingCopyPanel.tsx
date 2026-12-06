@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { FileChange, LocalOps, OpState, WorkingCopy } from '../types';
+import type { CommitConfig, FileChange, LocalOps, OpState, Person, WorkingCopy } from '../types';
+import { CoAuthorChips, CoAuthorPicker, CommitSettingsDialog, signingOf } from './CommitHelpers';
+import { withCoAuthors } from '../lib/merge';
+import { MERGE_TOOLS } from './MergeView';
 import { FileStatus } from './FileList';
 import { useDialogs, type MenuItem } from './Menu';
-import { IconCheck, IconChevron, IconClose, IconCopy, IconExternal, IconFolder, IconList, IconMinus, IconPlus, IconStash, IconTrash, IconTree, IconUndo } from './icons';
-import { setPrefs, usePrefs } from '../lib/prefs';
+import { IconCheck, IconChevron, IconClose, IconCopy, IconExternal, IconFolder, IconKey, IconList, IconMinus, IconPlus, IconStash, IconTrash, IconTree, IconUndo } from './icons';
+import { getPrefs, setPrefs, usePrefs } from '../lib/prefs';
 
 /** A row of the folder tree: a folder (with every file under it) or a file. */
 type TreeRow =
@@ -67,7 +70,7 @@ export type Run = (
   },
 ) => Promise<boolean>;
 
-const drafts = new Map<string, { summary: string; body: string }>();
+const drafts = new Map<string, { summary: string; body: string; coAuthors: Person[] }>();
 
 const OP_LABEL: Record<OpState['kind'], string> = {
   merge: 'Merging',
@@ -96,7 +99,7 @@ function OpBanner({ state, conflicts, run, ops, onCommitMerge }: {
       <div className="op-title">{opTitle(state)}</div>
       <div className="op-hint">
         {conflicts > 0
-          ? `${plural(conflicts, 'file')} with conflicts. Fix them (or pick a side from the right-click menu), mark them resolved, then continue.`
+          ? `${plural(conflicts, 'file')} with conflicts. Click one to settle it in the merge view (or open it in your merge tool from the right-click menu), then continue.`
           : state.kind === 'merge'
             ? 'All conflicts are resolved. Commit to finish the merge.'
             : 'Ready to continue.'}
@@ -161,9 +164,12 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
   busy: boolean;
 }) {
   const { confirm, prompt } = useDialogs();
-  const draft = drafts.get(repoKey) ?? { summary: '', body: '' };
+  const draft = drafts.get(repoKey) ?? { summary: '', body: '', coAuthors: [] };
   const [summary, setSummary] = useState(draft.summary);
   const [body, setBody] = useState(draft.body);
+  const [coAuthors, setCoAuthors] = useState<Person[]>(draft.coAuthors);
+  const [config, setConfig] = useState<CommitConfig | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [amend, setAmend] = useState(false);
   const [sel, setSel] = useState<{ side: Side; paths: Set<string> }>({ side: 'unstaged', paths: new Set() });
   const anchor = useRef<string | null>(null);
@@ -171,8 +177,16 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   useEffect(() => {
-    drafts.set(repoKey, { summary, body });
-  }, [repoKey, summary, body]);
+    drafts.set(repoKey, { summary, body, coAuthors });
+  }, [repoKey, summary, body, coAuthors]);
+
+  useEffect(() => {
+    let gone = false;
+    ops.commitConfig().then((c) => !gone && setConfig(c), () => {});
+    return () => {
+      gone = true;
+    };
+  }, [ops, repoKey]);
 
   // Forget selected files that went away.
   useEffect(() => {
@@ -281,6 +295,16 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
       items.push({ label: one ? 'Mark as resolved' : `Mark ${files.length} files as resolved`, icon: <IconCheck size={14} />, onClick: () => run('Resolve', () => ops.resolve(pathsOf(files), 'mark'), { ok: 'Marked as resolved' }), hint: 'Stage as it is now. Do this after removing the conflict markers.' });
       items.push({ label: 'Use my version (ours)', icon: <IconUndo size={14} />, onClick: () => run('Resolve', () => ops.resolve(pathsOf(files), 'ours'), { ok: 'Kept your version' }) });
       items.push({ label: 'Use their version (theirs)', icon: <IconUndo size={14} style={{ transform: 'scaleX(-1)' }} />, onClick: () => run('Resolve', () => ops.resolve(pathsOf(files), 'theirs'), { ok: 'Took their version' }) });
+      if (one) {
+        const tool = getPrefs().mergeTool;
+        const toolName = MERGE_TOOLS.find(([t]) => t === tool)?.[1];
+        items.push({
+          label: tool ? `Open in ${toolName ?? tool}` : 'Open in merge tool',
+          icon: <IconExternal size={14} />,
+          hint: 'GitJar waits until you close it. Pick the tool in the merge view.',
+          onClick: () => run('Merge tool', async () => (await ops.mergeTool(f.path, tool)).resolved, { ok: (r) => (r ? 'Resolved in the merge tool' : 'Merge tool closed; still in conflict') }),
+        });
+      }
     }
     if (side !== 'conflicted') {
       items.push({ separator: true });
@@ -485,13 +509,24 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
       amend ? 'Amend' : 'Commit',
       async () => {
         if (stageAllFirst) await ops.stage();
-        return ops.commit(message, amend);
+        try {
+          // A merge with no message typed keeps git's prepared one; co-authors go under it.
+          const text = coAuthors.length && !message && merging ? state?.message?.trim() ?? '' : message;
+          return await ops.commit(withCoAuthors(text, coAuthors), amend);
+        } catch (e: any) {
+          const m = String(e?.message || e);
+          if (/gpg failed to sign|error: (ssh-keygen|gpg)|signing failed|Couldn't load public key|No such file or directory.*\.pub/i.test(m)) {
+            throw new Error(`${m}\n\nSigning failed. Check the signing key in commit settings (click your name under the message), or turn signing off for this repo.`);
+          }
+          throw e;
+        }
       },
       { ok: amend ? 'Commit amended' : merging ? 'Merge committed' : 'Committed' },
     );
     if (ok) {
       setSummary('');
       setBody('');
+      setCoAuthors([]);
       setAmend(false);
     }
   }
@@ -504,6 +539,11 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
       : stageAllFirst
         ? `Stage all and commit (${commitCount})`
         : `Commit ${plural(commitCount, 'file')}`;
+
+  const me = config ? config.email.local || config.email.inherited : '';
+  const meName = config ? config.name.local || config.name.inherited : '';
+  const signing = signingOf(config);
+  const localIdentity = !!config && !!(config.name.local || config.email.local);
 
   const empty = wc && !staged.length && !unstaged.length && !conflicted.length;
   const totalFiles = useMemo(() => new Set([...staged, ...unstaged, ...conflicted].map((f) => f.path)).size, [staged, unstaged, conflicted]);
@@ -590,6 +630,21 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
           <span className={'char-count' + (summary.length > 72 ? ' over' : '')} title="Keep the summary under ~72 characters">{summary.length || ''}</span>
         </div>
         <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Description" rows={3} />
+        <CoAuthorChips people={coAuthors} onRemove={(p) => setCoAuthors(coAuthors.filter((x) => x.email !== p.email))} />
+        <div className="commit-meta">
+          <button
+            type="button"
+            className={'commit-who' + (config && !me ? ' warn' : '')}
+            onClick={() => config && setSettingsOpen(true)}
+            disabled={!config}
+            title={config ? `Committing as ${meName || '(no name)'} <${me || 'no email'}>${localIdentity ? ' (set for this repo)' : ' (global git settings)'}${signing.on ? `, signed with ${signing.format}` : ''}. Click to change for this repo.` : ''}
+          >
+            {signing.on && <IconKey size={12} className="commit-signed" />}
+            <span className="commit-who-name">{config ? (me ? meName || me : 'Set your name and email') : '…'}</span>
+            {localIdentity && <span className="commit-who-tag">repo</span>}
+          </button>
+          <CoAuthorPicker ops={ops} selected={coAuthors} onChange={setCoAuthors} me={me} />
+        </div>
         <div className="commit-row-actions">
           <label className="check" title="Replace the last commit with this one (adds what's staged and lets you reword it)">
             <input type="checkbox" checked={amend} disabled={merging} onChange={(e) => toggleAmend(e.target.checked)} />
@@ -600,6 +655,7 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
           </button>
         </div>
       </div>
+      {settingsOpen && config && <CommitSettingsDialog ops={ops} config={config} onClose={() => setSettingsOpen(false)} onSaved={setConfig} />}
     </aside>
   );
 }

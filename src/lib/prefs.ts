@@ -12,10 +12,12 @@ export interface Prefs {
   autoFetch: number;
   /** Changes panel: flat list or folder tree. */
   changesView: 'list' | 'tree';
+  /** External merge tool for conflicts ('' = git's own merge.tool setting). */
+  mergeTool: string;
 }
 
 const KEY = 'gj.prefs';
-const DEFAULTS: Prefs = { theme: 'dark', density: 'comfortable', autoFetch: 5, changesView: 'list' };
+const DEFAULTS: Prefs = { theme: 'dark', density: 'comfortable', autoFetch: 5, changesView: 'list', mergeTool: '' };
 
 function read(): Prefs {
   try {
