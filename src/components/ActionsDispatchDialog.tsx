@@ -91,7 +91,7 @@ export function ActionsDispatchDialog({ host, workflows, initial, branches, defa
       }}>
       <form className="modal pr-create" onSubmit={(e) => (e.preventDefault(), submit())}>
         <div className="modal-head">
-          <h2><IconPlay size={16} /> Run workflow</h2>
+          <h2><IconPlay size={16} /> {host.kind === 'gitlab' ? 'Run pipeline' : 'Run workflow'}</h2>
           <span className="muted small">{host.owner}/{host.repo} · {host.label}</span>
         </div>
         {!usable.length ? (
