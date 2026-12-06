@@ -478,7 +478,7 @@ pub fn list_files(root: &Path) -> String {
 }
 
 /// A file inside the repo, from its repo-relative path (never outside it).
-fn file_in_repo(root: &Path, path: &str) -> Result<PathBuf> {
+pub(crate) fn file_in_repo(root: &Path, path: &str) -> Result<PathBuf> {
     let rel = Path::new(path);
     if path.is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         return Err(ApiError::bad("Bad path"));

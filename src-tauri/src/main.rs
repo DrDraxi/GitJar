@@ -4,6 +4,8 @@
 mod api;
 mod ci;
 mod cli_token;
+mod commit_config;
+mod conflicts;
 mod git;
 mod github_auth;
 mod progress;

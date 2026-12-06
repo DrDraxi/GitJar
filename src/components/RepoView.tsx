@@ -9,6 +9,7 @@ import { routeFor } from './routes';
 import { CommitList, WIP_SHA } from './CommitList';
 import { DetailPanel } from './DetailPanel';
 import { DiffView, type Staging } from './DiffView';
+import { MergeView } from './MergeView';
 import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, type MenuState } from './Menu';
 import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
@@ -1752,7 +1753,18 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             ) : (
               <div className="center-msg muted">No commits yet.</div>
             )}
-            {selected === WIP_SHA && wipFile ? (
+            {selected === WIP_SHA && wipFile && wipFile.side === 'conflicted' && ops ? (
+              <MergeView
+                key={wipFile.file.path}
+                ops={ops}
+                path={wipFile.file.path}
+                repoKey={provider.key}
+                run={run}
+                busy={!!busy}
+                active={active && !inspect && !palette}
+                onClose={() => setOpenWip(null)}
+              />
+            ) : selected === WIP_SHA && wipFile ? (
               <DiffView
                 file={wipFile.file}
                 provider={provider}
