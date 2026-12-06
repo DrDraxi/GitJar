@@ -262,6 +262,29 @@ export interface LocalOps {
   removeRemote(name: string): Promise<void>;
   renameRemote(from: string, to: string): Promise<void>;
   setRemoteUrl(name: string, url: string): Promise<void>;
+  /** Open the repo (or one of its files) in the code editor picked in Settings. */
+  openInEditor(file?: string): Promise<void>;
+  /** Open a terminal in the repo folder. */
+  openTerminal(): Promise<void>;
+}
+
+/** Two branches or commits side by side. */
+export interface Comparison {
+  base: string;
+  head: string;
+  mergeBase?: string;
+  /** Commits on head that base doesn't have. */
+  ahead: number;
+  /** Commits on base that head doesn't have (unknown on some servers). */
+  behind?: number;
+  /** The `ahead` commits, newest first (may be fewer than `ahead`). */
+  commits: Commit[];
+  files: FileChange[];
+  /** Not every file (or line) could be listed. */
+  truncated?: boolean;
+  /** Line-by-line changes aren't available, only the file names. */
+  namesOnly?: boolean;
+  webUrl?: string;
 }
 
 /** How Pull joins diverged history: '' = fast-forward only. */
@@ -294,6 +317,14 @@ export interface Provider {
   submoduleLog?(sub: string, from?: string, to?: string): Promise<SubmoduleLog>;
   /** Route that opens a submodule as its own tab. */
   submoduleRoute?(sub: string): string | undefined;
+  /**
+   * Compare two branches / tags / commits. By default the files are diffed
+   * from where the two split (what `head` changed, like a pull request);
+   * `direct` diffs the two tips against each other (only where
+   * `compareDirect` is set).
+   */
+  compare?(base: string, head: string, opts?: { direct?: boolean }): Promise<Comparison>;
+  compareDirect?: boolean;
   commitUrl?(sha: string): string | undefined;
   branchUrl?(ref: Ref): string | undefined;
   /** Staging, commits, stashes, merge/rebase/cherry-pick… (local repos only). */

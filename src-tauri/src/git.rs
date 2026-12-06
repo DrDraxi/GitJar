@@ -503,6 +503,71 @@ pub fn get_commit(root: &Path, sha: &str) -> Result<CommitDetail> {
     })
 }
 
+/// Two branches or commits side by side: the commits `head` has that `base`
+/// doesn't, how far apart they are, and the file changes.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    base: String,
+    head: String,
+    merge_base: Option<String>,
+    ahead: u64,
+    behind: u64,
+    commits: Vec<Commit>,
+    diff: String,
+    truncated: bool,
+}
+
+/// Commits listed at most; `ahead` still has the real count.
+const COMPARE_COMMITS: u32 = 1000;
+/// A diff bigger than this is cut at a file boundary.
+const COMPARE_DIFF_BYTES: usize = 24 * 1024 * 1024;
+
+fn resolve_commit(root: &Path, rev: &str) -> Result<String> {
+    let rev = assert_sha(rev).or_else(|_| assert_ref_name(rev)).map_err(|_| ApiError::bad(format!("Invalid branch or commit: {rev}")))?;
+    let sha = run_ok(root, &["rev-parse", "-q", "--verify", &format!("{rev}^{{commit}}")]);
+    let sha = sha.trim();
+    if sha.is_empty() {
+        return Err(ApiError::bad(format!("No branch, tag or commit called {rev}")));
+    }
+    Ok(sha.to_string())
+}
+
+/// `direct`: diff the two tips against each other (`base..head`). Otherwise
+/// diff from where they split (`base...head`), i.e. what `head` changed,
+/// the way a pull request shows it.
+pub fn compare(root: &Path, base: &str, head: &str, direct: bool) -> Result<Comparison> {
+    let b = resolve_commit(root, base)?;
+    let h = resolve_commit(root, head)?;
+    let merge_base = non_empty(&run_ok(root, &["merge-base", &b, &h]));
+    let counts = run_ok(root, &["rev-list", "--left-right", "--count", &format!("{b}...{h}")]);
+    let mut it = counts.split_whitespace().map(|n| n.parse::<u64>().unwrap_or(0));
+    let (behind, ahead) = (it.next().unwrap_or(0), it.next().unwrap_or(0));
+    let commits = parse_log(&run_ok(root, &[
+        "log",
+        &format!("-n{COMPARE_COMMITS}"),
+        "-z",
+        "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s",
+        &format!("{b}..{h}"),
+    ]));
+    let from = if direct { b.clone() } else { merge_base.clone().unwrap_or_else(|| b.clone()) };
+    let mut diff = if from == h { String::new() } else { run(root, &["diff", "-M", "--no-ext-diff", &from, &h])? };
+    if !(diff.starts_with("diff --git") || diff.contains("\ndiff --git")) {
+        diff.clear();
+    }
+    let mut truncated = false;
+    if diff.len() > COMPARE_DIFF_BYTES {
+        let mut cut = COMPARE_DIFF_BYTES;
+        while !diff.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let cut = diff[..cut].rfind("\ndiff --git").map(|i| i + 1).unwrap_or(cut);
+        diff.truncate(cut);
+        truncated = true;
+    }
+    Ok(Comparison { base: b, head: h, merge_base, ahead, behind, commits, diff, truncated })
+}
+
 pub fn checkout(root: &Path, name: &str, kind: &str) -> Result<String> {
     let name = assert_ref_name(name)?;
     if kind == "remote" {

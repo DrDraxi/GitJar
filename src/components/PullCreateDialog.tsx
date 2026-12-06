@@ -51,13 +51,14 @@ function titleFromBranch(name: string): string {
 }
 
 export function PullCreateDialog({
-  host, repo, commits, ops, initialHead, openPulls, onDone, onCancel, onOpenExisting,
+  host, repo, commits, ops, initialHead, initialBase, openPulls, onDone, onCancel, onOpenExisting,
 }: {
   host: PullHost;
   repo: RepoInfo;
   commits: Commit[];
   ops?: LocalOps;
   initialHead?: string;
+  initialBase?: string;
   openPulls: PullRequest[] | null;
   /** pr is null when only the push went through. */
   onDone: (pr: PullRequest | null, pushed: boolean) => void;
@@ -71,7 +72,7 @@ export function PullCreateDialog({
     const want = initialHead ?? current;
     return heads.find((h) => h.name === want)?.name ?? heads.find((h) => h.name !== (repo.defaultBranch ?? 'main') && h.name !== 'master')?.name ?? heads[0]?.name ?? '';
   });
-  const [base, setBase] = useState(() => repo.defaultBranch && bases.includes(repo.defaultBranch) ? repo.defaultBranch : bases.find((b) => b === 'main' || b === 'master') ?? bases[0] ?? '');
+  const [base, setBase] = useState(() => initialBase && bases.includes(initialBase) ? initialBase : repo.defaultBranch && bases.includes(repo.defaultBranch) ? repo.defaultBranch : bases.find((b) => b === 'main' || b === 'master') ?? bases[0] ?? '');
   const subjectOf = (h: string) => {
     const opt = heads.find((x) => x.name === h);
     const c = opt && commits.find((x) => x.sha === opt.sha);

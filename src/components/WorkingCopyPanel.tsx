@@ -5,7 +5,7 @@ import { withCoAuthors } from '../lib/merge';
 import { MERGE_TOOLS } from './MergeView';
 import { FileStatus } from './FileList';
 import { useDialogs, type MenuItem } from './Menu';
-import { IconCheck, IconChevron, IconClose, IconCopy, IconExternal, IconFolder, IconKey, IconList, IconMinus, IconPlus, IconStash, IconTrash, IconTree, IconUndo } from './icons';
+import { IconCheck, IconChevron, IconClose, IconCode, IconCopy, IconExternal, IconFolder, IconKey, IconList, IconMinus, IconPlus, IconStash, IconTrash, IconTree, IconUndo } from './icons';
 import { getPrefs, setPrefs, usePrefs } from '../lib/prefs';
 
 /** A row of the folder tree: a folder (with every file under it) or a file. */
@@ -340,6 +340,7 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
     items.push({ separator: true });
     if (one && f.status !== 'deleted') {
       items.push({ label: 'Open file', icon: <IconExternal size={14} />, onClick: () => run('Open', () => ops.openFile(f.path, false), { ok: '', reload: false }) });
+      items.push({ label: 'Open in editor', icon: <IconCode size={14} />, hint: 'The editor picked in Settings, with the repo folder', onClick: () => run('Open', () => ops.openInEditor(f.path), { ok: '', reload: false }) });
     }
     if (one) {
       items.push({ label: 'Show in folder', icon: <IconFolder size={14} />, onClick: () => run('Show', () => ops.openFile(f.path, true), { ok: '', reload: false }) });

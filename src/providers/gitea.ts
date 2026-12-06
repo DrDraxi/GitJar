@@ -1,4 +1,4 @@
-import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
+import type { Commit, CommitDetail, Comparison, FileChange, Provider, Ref, RepoData } from '../types';
 import { parseGitDiff } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
 import { resolveTokens } from '../lib/connections';
@@ -102,6 +102,43 @@ export function giteaProvider(host: string, owner: string, repo: string): Provid
 
   return {
     kind: 'gitea',
+
+    async compare(base, head): Promise<Comparison> {
+      // Gitea 1.22+ / Forgejo 8+. Lists commits (with the files each touched), not the diff.
+      let c: any;
+      try {
+        c = await get<any>(`/compare/${encodeBranchPath(base)}...${encodeBranchPath(head)}`);
+      } catch (e: any) {
+        throw new Error(/404/.test(e.message || '') ? `This server can't compare branches through its API (needs Gitea 1.22 or Forgejo 8). Open the comparison on the web instead.` : e.message);
+      }
+      const raw: any[] = c?.commits || [];
+      const byPath = new Map<string, FileChange>();
+      const statusMap: Record<string, FileChange['status']> = { added: 'added', removed: 'deleted', deleted: 'deleted', renamed: 'renamed', copied: 'copied' };
+      // Oldest first, so the newest status of each file wins.
+      for (const rc of [...raw].sort((a, b) => Date.parse(a.created || a.commit?.committer?.date) - Date.parse(b.created || b.commit?.committer?.date))) {
+        for (const f of rc.files || []) {
+          const prev = byPath.get(f.filename);
+          const st = statusMap[f.status] || 'modified';
+          byPath.set(f.filename, {
+            path: f.filename,
+            status: prev?.status === 'added' && st !== 'deleted' ? 'added' : prev && st === 'added' ? 'modified' : st,
+            additions: 0,
+            deletions: 0,
+            truncated: true,
+          });
+        }
+      }
+      const commits = dateOrder(raw.map(toCommit));
+      return {
+        base,
+        head,
+        ahead: c?.total_commits ?? commits.length,
+        commits,
+        files: [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path)),
+        namesOnly: true,
+        webUrl: `${web}/compare/${encodeBranchPath(base)}...${encodeBranchPath(head)}`,
+      };
+    },
 
     async deleteRemoteBranch(name) {
       return deleteBranchViaApi({
