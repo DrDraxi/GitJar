@@ -1,4 +1,4 @@
-import type { CommitDetail, FileChange, LocalOps, Provider, Ref, RepoData, Stash, SubmoduleLog, WorkingCopy } from '../types';
+import type { CommitDetail, FileChange, HeadInfo, LocalOps, Provider, RebasePlan, ReflogEntry, Ref, RepoData, Stash, SubmoduleLog, WorkingCopy } from '../types';
 import { routeFor } from '../components/routes';
 import { parseGitDiff } from '../lib/diff';
 import { desktop } from '../lib/desktop';
@@ -270,6 +270,11 @@ function localOps(path: string, remotes: () => { name: string; url: string }[]):
     revert: (sha) => run('revert', { sha }),
     op: (action) => run('op', { action }),
     reset: async (sha, mode) => void (await run('reset', { sha, mode })),
+    rebasePlan: (from) => call<RebasePlan>('rebase/plan', { path, from }),
+    rebaseInteractive: (from, steps) => run('rebase/interactive', { from, steps }),
+    headInfo: () => call<HeadInfo>('commit/head-info', { path }),
+    undoCommit: async (sha) => (await call<{ message: string }>('commit/undo', { path, sha })).message,
+    reflog: (limit = 300) => call<ReflogEntry[]>('reflog', { path, limit }),
     checkoutCommit: async (sha) => void (await run('checkout-commit', { sha })),
     createBranch: async (name, at, checkout) => void (await run('branch/create', { name, at, checkout })),
     deleteBranch: async (name, force) => void (await run('branch/delete', { name, force })),
