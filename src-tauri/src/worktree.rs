@@ -730,6 +730,12 @@ pub fn tag_create(root: &Path, name: &str, at: &str) -> Result<String> {
     run(root, &["tag", assert_ref_name(name)?, assert_rev(at)?])
 }
 
+/// Delete a local tag (`git tag -d`); a copy on a remote stays.
+pub fn tag_delete(root: &Path, name: &str) -> Result<String> {
+    let name = assert_ref_name(name).map_err(|_| ApiError::bad("Invalid tag name"))?;
+    run(root, &["tag", "-d", name])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

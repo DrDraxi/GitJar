@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData, ResetMode, Stash, WorkingCopy } from '../types';
+import type { Commit, CommitDetail, FileChange, Provider, PullMode, Ref, RepoData, ResetMode, Stash, WorkingCopy } from '../types';
 import { layoutGraph } from '../lib/graph';
 import { timeAgo } from '../lib/format';
 import { AccessLight, AccessPopover, type AccessState } from './AccessDialog';
@@ -35,6 +35,7 @@ import {
 
 type Undo = { label?: string; run: () => Promise<unknown> };
 type NetAction = 'fetch' | 'pull' | 'push';
+type NetExtra = { mode?: PullMode; force?: boolean; expect?: string };
 const NET: readonly string[] = ['fetch', 'pull', 'push', 'clone'];
 type Toast = { id: number; kind: 'ok' | 'err'; text: string; undo?: Undo };
 
@@ -155,6 +156,8 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   /** Fetch / pull / push clicked while another one runs: they go next, in order. */
   const [queued, setQueued] = useState<NetAction[]>([]);
   const queueRef = useRef<NetAction[]>([]);
+  /** Options of a queued pull / push (merge / rebase, force). */
+  const queueExtra = useRef(new Map<NetAction, NetExtra>());
   /** The fetch / pull / push running now (a ref: the queue reads it between renders). */
   const netRunning = useRef<NetAction | null>(null);
   const prefs = usePrefs();
@@ -436,11 +439,89 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     run('Branch', () => ops.createBranch(r.value, at, r.checked), { ok: r.checked ? `Switched to new branch ${r.value}` : `Created ${r.value}` });
   }
 
+  /** The remote tags go to by default: the checked-out branch's, else origin, else the first. */
+  function tagRemote(): string | undefined {
+    const names = (data?.repo.remotes ?? []).map((r) => r.name);
+    const up = headRef?.upstream ? names.filter((n) => headRef.upstream!.startsWith(n + '/')).sort((a, b) => b.length - a.length)[0] : undefined;
+    return up ?? (names.includes('origin') ? 'origin' : names[0]);
+  }
+
   async function newTag(at: string, atLabel: string) {
     if (!ops) return;
-    const r = await prompt({ title: 'Create tag', body: <>New tag at <code>{atLabel}</code></>, label: 'Name', placeholder: 'v1.2.0', validate: refNameProblem, confirm: 'Create tag' });
+    const remote = tagRemote();
+    const r = await prompt({
+      title: 'Create tag',
+      body: <>New tag at <code>{atLabel}</code></>,
+      label: 'Name',
+      placeholder: 'v1.2.0',
+      validate: refNameProblem,
+      checkbox: remote ? { label: `Push it to ${remote}`, hint: `git push ${remote} refs/tags/<name>` } : undefined,
+      confirm: 'Create tag',
+    });
     if (!r) return;
-    run('Tag', () => ops.createTag(r.value, at), { ok: `Tagged ${r.value}` });
+    const ok = await run('Tag', () => ops.createTag(r.value, at), { ok: `Tagged ${r.value}` });
+    if (ok && r.checked && remote) pushTag(remote, r.value);
+  }
+
+  /**
+   * A tag push / delete on a remote: shown with live progress like a push,
+   * one at a time with fetch / pull / push.
+   */
+  async function tagNet(title: string, fn: (opId: string) => Promise<{ output: string; via?: string }>, okMsg: string): Promise<boolean> {
+    if (netRunning.current || busyRef.current) {
+      toast('err', 'Wait for the running operation to finish, then try again.');
+      return false;
+    }
+    setBusy('push');
+    netRunning.current = 'push';
+    try {
+      const { via } = await withProgress('push', title, fn);
+      toast('ok', via ? `${okMsg} · using ${via}` : okMsg);
+      return true;
+    } catch (e: any) {
+      if (isCancelled(e)) {
+        toast('ok', 'Cancelled');
+        setOpPanel(null);
+      } else toast('err', e.message || String(e));
+      return false;
+    } finally {
+      setBusy(null);
+      netRunning.current = null;
+      await load(true);
+    }
+  }
+
+  function pushTag(remote: string, name: string) {
+    if (!ops) return;
+    if (!name) return void tagNet(`Pushing all tags to ${remote}`, (opId) => ops.pushTag(remote, '', opId), `Pushed all tags to ${remote}`);
+    tagNet(`Pushing tag ${name} to ${remote}`, (opId) => ops.pushTag(remote, name, opId), `Pushed ${name} to ${remote}`);
+  }
+
+  async function deleteTagOnServer(remote: string, name: string) {
+    if (!ops) return;
+    const v = await confirm({
+      title: `Delete tag ${name} on ${remote}?`,
+      body: <>The tag is removed from the server for everyone. Your local tag {name} is kept. Releases on the server that use it may break.</>,
+      confirm: 'Delete on server',
+      danger: true,
+    });
+    if (v) tagNet(`Deleting tag ${name} on ${remote}`, (opId) => ops.deleteRemoteTag(remote, name, opId), `Deleted ${name} on ${remote}`);
+  }
+
+  async function deleteTag(r: Ref) {
+    if (!ops) return;
+    const remote = tagRemote();
+    const v = await confirm({
+      title: `Delete tag ${r.name}?`,
+      body: remote ? <>Only the tag on this computer is deleted unless you tick the box.</> : undefined,
+      checkbox: remote ? { label: `Also delete it on ${remote}`, hint: `git push ${remote} --delete refs/tags/${r.name}` } : undefined,
+      confirm: 'Delete',
+      danger: true,
+    });
+    if (!v) return;
+    // Server first: the local tag is what says which commit it was.
+    if (v.checked && remote && !(await tagNet(`Deleting tag ${r.name} on ${remote}`, (opId) => ops.deleteRemoteTag(remote, r.name, opId), `Deleted ${r.name} on ${remote}`))) return;
+    run('Delete', () => ops.deleteTag(r.name), { ok: `Deleted tag ${r.name}`, undo: { run: () => ops.createTag(r.name, r.sha) } });
   }
 
   function merge(rev: string, label: string) {
@@ -546,6 +627,13 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     const items: MenuItem[] = [{ heading: name }];
     if (!isHead && r.kind !== 'tag') items.push({ label: `Check out ${shortName(r)}`, icon: <IconBranch size={14} />, onClick: () => checkout(r), disabled: !!busy });
     if (r.kind === 'tag') items.push({ label: 'Check out (detached)', icon: <IconBranch size={14} />, onClick: () => run('Checkout', () => ops.checkoutCommit(r.sha), { ok: `Checked out ${name}`, undo: backToHead() }) });
+    if (r.kind === 'tag') {
+      const remotes = (data.repo.remotes ?? []).map((x) => x.name);
+      if (remotes.length) items.push({ separator: true });
+      for (const rm of remotes) items.push({ label: `Push to ${rm}`, icon: <IconUp size={14} />, disabled: !!busy, hint: `git push ${rm} tag`, onClick: () => pushTag(rm, name) });
+      for (const rm of remotes) items.push({ label: `Delete on ${rm}…`, icon: <IconTrash size={14} />, danger: true, disabled: !!busy, hint: 'git push --delete', onClick: () => deleteTagOnServer(rm, name) });
+      items.push({ label: 'Delete…', icon: <IconTrash size={14} />, danger: true, disabled: !!busy, onClick: () => deleteTag(r) });
+    }
     if (!isHead) {
       items.push({ separator: true });
       items.push({ label: `Merge ${name} into ${headName}`, icon: <IconMerge size={14} />, onClick: () => merge(name, name), disabled: opBusy });
@@ -578,6 +666,9 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             if (v) run('Delete', () => ops.deleteBranch(name, v.checked), { ok: `Deleted ${name}` });
           },
         });
+      }
+      if (isHead && r.upstream && !r.gone && provider.action) {
+        items.push({ label: `Force push to ${r.upstream}…`, icon: <IconUp size={14} />, danger: true, disabled: !!busy, hint: 'git push --force-with-lease', onClick: () => forcePush() });
       }
       if (r.upstream && !r.gone && provider.deleteRemoteBranch) {
         const up = r.upstream;
@@ -1047,37 +1138,113 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     }
   }
 
-  function opTitleFor(name: NetAction): string {
+  function opTitleFor(name: NetAction, extra: NetExtra = {}): string {
     const up = headRef?.upstream;
     const remotes = data?.repo.remotes?.map((r) => r.name) ?? [];
     if (name === 'fetch') return remotes.length > 1 ? `Fetching ${remotes.length} remotes` : `Fetching ${remotes[0] ?? ''}`.trim();
-    if (name === 'pull') return up ? `Pulling ${up}` : 'Pulling';
+    if (name === 'pull') return (up ? `Pulling ${up}` : 'Pulling') + (extra.mode ? ` (${extra.mode})` : '');
+    if (extra.force) return up ? `Force pushing to ${up}` : 'Force pushing';
     return up ? `Pushing to ${up}` : headRef ? `Pushing ${headRef.name}` : 'Pushing';
   }
 
-  async function runAction(name: 'fetch' | 'pull' | 'push' | 'submodule-update') {
+  /** The branch and its upstream have each got commits the other lacks. */
+  const diverged = () => !!headRef?.ahead && !!headRef?.behind;
+
+  /**
+   * Pull when a fast-forward isn't possible: ask how to join the two
+   * histories. Returns false when the person cancelled.
+   */
+  async function pullDiverged(): Promise<boolean> {
+    const up = headRef?.upstream ?? 'the remote branch';
+    const v = await confirm({
+      title: `${headName} and ${up} have diverged`,
+      body: (
+        <>
+          {headRef?.ahead && headRef?.behind
+            ? <>You have <b>{headRef.ahead}</b> commit{headRef.ahead === 1 ? '' : 's'} that {up} doesn’t, and it has <b>{headRef.behind}</b> you don’t. </>
+            : <>Both your branch and {up} have new commits. </>}
+          Merge creates a merge commit joining the two. Rebase replays your commits on top of {up}, giving a straight history (rewrites your unpushed commits).
+          {wc && (wc.staged.length + wc.unstaged.length) > 0 ? <> Your uncommitted changes are stashed and put back afterwards.</> : null}
+        </>
+      ),
+      alt: { label: 'Pull with rebase', title: 'git pull --rebase --autostash' },
+      confirm: 'Pull with merge',
+    });
+    if (!v) return false;
+    runAction('pull', { mode: v.alt ? 'rebase' : 'merge' });
+    return true;
+  }
+
+  /** Push was (or would be) refused because the server has commits we lack. */
+  async function pushRejected() {
+    const up = headRef?.upstream ?? 'the remote branch';
+    const v = await confirm({
+      title: `${up} has commits you don’t have`,
+      body: (
+        <>
+          The server only accepts a push that builds on what it already has. Pull first to bring in those commits, then push again.
+          Force push replaces the server’s branch with yours instead, dropping the commits you don’t have.
+        </>
+      ),
+      alt: { label: 'Force push…', danger: true },
+      confirm: 'Pull first',
+    });
+    if (!v) return;
+    if (v.alt) forcePush();
+    else if (diverged()) pullDiverged();
+    else runAction('pull');
+  }
+
+  /** git push --force-with-lease, after saying what it replaces. */
+  async function forcePush() {
+    if (!headRef?.upstream) return toast('err', `${headName} isn't tracking a remote branch yet. Push it normally first.`);
+    const up = headRef.upstream;
+    const remote = data?.repo.refs.find((r) => r.kind === 'remote' && r.name === up);
+    const lost = headRef.behind ?? 0;
+    const v = await confirm({
+      title: `Force push ${headName} to ${up}?`,
+      body: (
+        <>
+          {up} on the server is replaced with your {headName}.
+          {lost ? <> <b>{lost}</b> commit{lost === 1 ? '' : 's'} on {up} that {lost === 1 ? 'isn’t' : 'aren’t'} in your branch will be gone from it, for everyone who uses it.</> : null}
+          {' '}If someone pushed after GitJar last fetched, nothing is replaced and you’re told instead (git push --force-with-lease).
+        </>
+      ),
+      confirm: 'Force push',
+      danger: true,
+    });
+    if (v) runAction('push', { force: true, expect: remote?.sha });
+  }
+
+  async function runAction(name: 'fetch' | 'pull' | 'push' | 'submodule-update', extra: NetExtra = {}) {
     if (!provider.action) return;
     if (name !== 'submodule-update' && netRunning.current) {
       // Another fetch / pull / push is running: do this one right after it.
       if (netRunning.current !== name && !queueRef.current.includes(name)) {
         queueRef.current = [...queueRef.current, name];
+        queueExtra.current.set(name, extra);
         setQueued(queueRef.current);
       }
       return;
     }
+    // Plain pull / push of a branch that has diverged: ask first instead of
+    // letting git fail.
+    if (name === 'pull' && !extra.mode && diverged()) return void pullDiverged();
+    if (name === 'push' && !extra.force && diverged()) return void pushRejected();
     setBusy(name);
     if (name !== 'submodule-update') netRunning.current = name;
-    const label = name === 'submodule-update' ? '' : name[0].toUpperCase() + name.slice(1);
+    const label = name === 'submodule-update' ? '' : extra.force ? 'Force push' : name[0].toUpperCase() + name.slice(1);
     try {
       const { output, via } = name === 'submodule-update'
         ? await provider.action(name)
-        : await withProgress(name, opTitleFor(name), (opId) => provider.action!(name, { opId }));
+        : await withProgress(name, opTitleFor(name, extra), (opId) => provider.action!(name, { opId, ...extra }));
       if (name !== 'submodule-update') {
         lastFetchRef.current = Date.now();
         setLastFetch(Date.now());
       }
       const done = name === 'submodule-update' ? 'Submodules updated' : `${label} complete`;
-      const last = output.trim().split('\n').slice(-1)[0] || done;
+      // eslint-disable-next-line no-control-regex
+      const last = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim().split('\n').slice(-1)[0] || done;
       toast('ok', via ? `${last} · using ${via}` : last);
       await load(true);
       // It worked, so an earlier warning may be out of date.
@@ -1090,6 +1257,23 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         setOpPanel(null);
         queueRef.current = [];
         setQueued([]);
+        await load(true);
+      } else if (name === 'pull' && !extra.mode && /Not possible to fast-forward|Diverging branches/i.test(msg)) {
+        // Diverged after all (GitJar hadn't fetched the new commits yet).
+        setOpPanel(null);
+        await load(true);
+        // Ask with the counts from the reload (this closure's are older).
+        setTimeout(() => dialogsRef.current?.pullDiverged(), 0);
+      } else if (name === 'push' && !extra.force && /\[rejected\][^\n]*\((non-fast-forward|fetch first)\)|Updates were rejected because/i.test(msg)) {
+        setOpPanel(null);
+        // Bring in what's on the server, so the dialog (and a force push's
+        // lease) knows exactly which commits would be replaced.
+        await ops?.fetchQuiet().catch(() => {});
+        await load(true);
+        setTimeout(() => dialogsRef.current?.pushRejected(), 0);
+      } else if (name === 'pull' && extra.mode) {
+        // Stopped on conflicts (or put the stash back with conflicts): show the state to finish it.
+        toast('err', msg);
         await load(true);
       } else if (name !== 'submodule-update' && provider.checkAccess && authish) {
         // A sign-in problem: show what does work and how to fix the rest.
@@ -1104,13 +1288,17 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       if (next) {
         queueRef.current = queueRef.current.slice(1);
         setQueued(queueRef.current);
+        const nextExtra = queueExtra.current.get(next);
+        queueExtra.current.delete(next);
         // After React has let go of this run's busy state.
-        setTimeout(() => runActionRef.current?.(next), 0);
+        setTimeout(() => runActionRef.current?.(next, nextExtra), 0);
       }
     }
   }
   const runActionRef = useRef<typeof runAction>(undefined);
   runActionRef.current = runAction;
+  const dialogsRef = useRef<{ pullDiverged: typeof pullDiverged; pushRejected: typeof pushRejected }>(undefined);
+  dialogsRef.current = { pullDiverged, pushRejected };
 
   async function cancelRunning() {
     if (!op || op.result) return;
@@ -1200,6 +1388,13 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       add(A, 'fetch', 'Fetch', () => runAction('fetch'), { icon: <IconFetch size={14} />, keywords: 'git fetch remote update' });
       add(A, 'pull', 'Pull', () => runAction('pull'), { icon: <IconDown size={14} />, hint: headRef?.behind ? `${headRef.behind} new` : undefined });
       add(A, 'push', 'Push', () => runAction('push'), { icon: <IconUp size={14} />, hint: headRef?.ahead ? `${headRef.ahead} to push` : undefined });
+      if (ops) {
+        add(A, 'pullmerge', 'Pull with merge', () => runAction('pull', { mode: 'merge' }), { icon: <IconDown size={14} />, keywords: 'diverged no-rebase', hint: 'git pull --no-rebase' });
+        add(A, 'pullrebase', 'Pull with rebase', () => runAction('pull', { mode: 'rebase' }), { icon: <IconDown size={14} />, keywords: 'diverged', hint: 'git pull --rebase' });
+        if (headRef?.upstream) add(A, 'forcepush', 'Force push…', () => forcePush(), { icon: <IconUp size={14} />, keywords: 'force with lease overwrite', hint: 'git push --force-with-lease' });
+        const tr = tagRemote();
+        if (tr && data.repo.refs.some((r) => r.kind === 'tag')) add(A, 'pushtags', `Push all tags to ${tr}`, () => pushTag(tr, ''), { icon: <IconTag size={14} />, keywords: 'git push --tags release' });
+      }
     }
     if (ops && data.repo.changes) {
       add(A, 'wip', 'Show uncommitted changes', () => setSelected(WIP_SHA), { icon: <IconPencil size={14} />, keywords: 'commit stage working' });
@@ -1369,7 +1564,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
                   className={'btn' + (mainAccess?.level === 'bad' ? ' warn' : '')}
                   disabled={netDisabled}
                   onClick={() => runAction('pull')}
-                  title={'git pull --ff-only' + (headRef?.behind ? `\n${headRef.behind} new commit${headRef.behind === 1 ? '' : 's'} on ${headRef.upstream}` : '') + (mainAccess?.level === 'bad' ? `\n${mainAccess.summary}` : '') + queuedHint('pull')}
+                  title={'git pull --ff-only' + (diverged() ? `\n${headName} and ${headRef?.upstream} have diverged: pick merge or rebase` : '') + (headRef?.behind ? `\n${headRef.behind} new commit${headRef.behind === 1 ? '' : 's'} on ${headRef.upstream}` : '') + (mainAccess?.level === 'bad' ? `\n${mainAccess.summary}` : '') + queuedHint('pull')}
                 >
                   <IconDown size={15} /> Pull{queuedMark('pull')}
                   {!!headRef?.behind && <span className="btn-count">{headRef.behind}</span>}
@@ -1380,7 +1575,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
                   className={'btn' + (mainAccess && mainAccess.level !== 'ok' ? ' warn' : '')}
                   disabled={netDisabled}
                   onClick={() => runAction('push')}
-                  title={'git push' + (headRef?.ahead ? `\n${headRef.ahead} commit${headRef.ahead === 1 ? '' : 's'} to push` : '') + (mainAccess && mainAccess.level !== 'ok' ? `\n${mainAccess.summary}` : '') + queuedHint('push')}
+                  title={'git push' + (diverged() ? `\n${headRef?.upstream} has ${headRef?.behind} commit${headRef?.behind === 1 ? '' : 's'} you don’t: pull first or force push` : '') + (headRef?.ahead ? `\n${headRef.ahead} commit${headRef.ahead === 1 ? '' : 's'} to push` : '') + (mainAccess && mainAccess.level !== 'ok' ? `\n${mainAccess.summary}` : '') + queuedHint('push')}
                 >
                   <IconUp size={15} /> Push{queuedMark('push')}
                   {!!headRef?.ahead && <span className="btn-count">{headRef.ahead}</span>}
