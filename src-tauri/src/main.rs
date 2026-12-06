@@ -10,6 +10,7 @@ mod progress;
 mod server;
 mod workspace;
 mod worktree;
+mod launch;
 
 use serde_json::Value;
 use std::path::PathBuf;

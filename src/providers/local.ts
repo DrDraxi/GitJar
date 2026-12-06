@@ -1,4 +1,4 @@
-import type { CommitDetail, FileChange, LocalOps, Provider, Ref, RepoData, Stash, SubmoduleLog, WorkingCopy } from '../types';
+import type { CommitDetail, Comparison, FileChange, LocalOps, Provider, Ref, RepoData, Stash, SubmoduleLog, WorkingCopy } from '../types';
 import { routeFor } from '../components/routes';
 import { parseGitDiff } from '../lib/diff';
 import { desktop } from '../lib/desktop';
@@ -6,6 +6,7 @@ import { explainRemoteError, remoteCredentials, usedLabel } from '../lib/remoteA
 import { checkAccess } from '../lib/remoteAccess';
 import { parseBlame, parseHistory } from '../lib/blame';
 import { isCancelled } from '../lib/progress';
+import { getPrefs } from '../lib/prefs';
 
 /**
  * Ask the machine for something: straight to the Rust backend in the desktop
@@ -41,6 +42,30 @@ export interface Workspace {
   scannedAt: number | null;
   home: string;
 }
+
+export interface LaunchTools {
+  editors: { id: string; name: string }[];
+  terminals: { id: string; name: string }[];
+}
+
+let tools: Promise<LaunchTools> | null = null;
+/** Code editors and terminals installed on this computer (asked once). */
+export function launchTools(): Promise<LaunchTools> {
+  tools ??= call<LaunchTools>('launch/tools').catch((e) => {
+    tools = null;
+    throw e;
+  });
+  return tools;
+}
+
+export interface InitResult {
+  path: string;
+  committed: boolean;
+  note?: string;
+}
+
+/** `git init` a folder (created if missing). */
+export const initRepo = (o: { folder: string; branch: string; gitignore: string; commit: boolean }) => call<InitResult>('init', o);
 
 export const workspaceApi = {
   get: () => call<Workspace>('workspace'),
@@ -112,6 +137,12 @@ export function localProvider(path: string): Provider {
       const c = await call<any>('commit', { path, sha });
       return { ...c, files: parseGitDiff(c.diff), webUrl: this.commitUrl?.(sha) };
     },
+
+    async compare(base, head, opts = {}): Promise<Comparison> {
+      const c = await call<any>('compare', { path, base, head, direct: !!opts.direct });
+      return { ...c, mergeBase: c.mergeBase ?? undefined, files: parseGitDiff(c.diff) };
+    },
+    compareDirect: true,
 
     async checkout(ref: Ref) {
       await call('checkout', { path, ref: ref.name, kind: ref.kind });
@@ -266,5 +297,13 @@ function localOps(path: string, remotes: () => { name: string; url: string }[]):
     removeRemote: async (name) => void (await run('remote/remove', { name })),
     renameRemote: async (from, to) => void (await run('remote/rename', { from, to })),
     setRemoteUrl: async (name, url) => void (await run('remote/set-url', { name, url })),
+    async openInEditor(file) {
+      const p = getPrefs();
+      await run('launch/editor', { editor: p.editor, command: p.editorCommand, file: file ?? '' });
+    },
+    async openTerminal() {
+      const p = getPrefs();
+      await run('launch/terminal', { terminal: p.terminal, command: p.terminalCommand });
+    },
   };
 }

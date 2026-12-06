@@ -1,4 +1,4 @@
-import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
+import type { Commit, CommitDetail, Comparison, FileChange, Provider, Ref, RepoData } from '../types';
 import { clip, countLines, markSubmodule } from '../lib/diff';
 import { dateOrder } from '../lib/order';
 import { resolveTokens } from '../lib/connections';
@@ -65,8 +65,44 @@ export function gitlabProvider(host: string, projectPath: string): Provider {
     subject: c.title,
   });
 
+  const glFile = (d: any): FileChange => {
+    const status: FileChange['status'] = d.new_file ? 'added' : d.deleted_file ? 'deleted' : d.renamed_file ? 'renamed' : 'modified';
+    const clipped = clip(d.diff || undefined);
+    return markSubmodule({
+      path: d.deleted_file ? d.old_path : d.new_path,
+      oldPath: d.renamed_file ? d.old_path : undefined,
+      status,
+      ...countLines(d.diff || ''),
+      binary: !d.diff && !d.too_large && status !== 'renamed',
+      patch: clipped.patch,
+      truncated: d.too_large || clipped.truncated,
+    });
+  };
+
   return {
     kind: 'gitlab',
+
+    async compare(base, head, opts = {}): Promise<Comparison> {
+      const q = (from: string, to: string, straight: boolean) =>
+        `/projects/${id}/repository/compare?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&straight=${straight}`;
+      // The commits head has (from base to head), and the ones base has (for "behind").
+      const [c, back] = await Promise.all([
+        gl<any>(q(base, head, !!opts.direct)),
+        gl<any>(q(head, base, false)).catch(() => null),
+      ]);
+      const commits = (c.commits || []).map(toCommit).reverse();
+      return {
+        base,
+        head,
+        ahead: commits.length,
+        behind: back?.commits?.length ?? 0,
+        commits,
+        files: (c.diffs || []).map(glFile),
+        truncated: !!c.compare_timeout,
+        webUrl: c.web_url || `${web}/-/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
+      };
+    },
+    compareDirect: true,
 
     async deleteRemoteBranch(name) {
       return deleteBranchViaApi({
@@ -139,19 +175,7 @@ export function gitlabProvider(host: string, projectPath: string): Provider {
         committerDate: Date.parse(c.committed_date),
         message: c.message,
         webUrl: c.web_url,
-        files: diffs.map((d): FileChange => {
-          const status: FileChange['status'] = d.new_file ? 'added' : d.deleted_file ? 'deleted' : d.renamed_file ? 'renamed' : 'modified';
-          const clipped = clip(d.diff || undefined);
-          return markSubmodule({
-            path: d.deleted_file ? d.old_path : d.new_path,
-            oldPath: d.renamed_file ? d.old_path : undefined,
-            status,
-            ...countLines(d.diff || ''),
-            binary: !d.diff && !d.too_large && status !== 'renamed',
-            patch: clipped.patch,
-            truncated: d.too_large || clipped.truncated,
-          });
-        }),
+        files: diffs.map(glFile),
       };
     },
 

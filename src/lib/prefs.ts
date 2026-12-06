@@ -12,10 +12,17 @@ export interface Prefs {
   autoFetch: number;
   /** Changes panel: flat list or folder tree. */
   changesView: 'list' | 'tree';
+  /** Code editor for "Open in editor": an id from launch/tools, 'auto' or 'custom'. */
+  editor: string;
+  /** With editor 'custom': the command, `{path}` = the folder. */
+  editorCommand: string;
+  /** Terminal for "Open terminal": an id, 'auto' or 'custom'. */
+  terminal: string;
+  terminalCommand: string;
 }
 
 const KEY = 'gj.prefs';
-const DEFAULTS: Prefs = { theme: 'dark', density: 'comfortable', autoFetch: 5, changesView: 'list' };
+const DEFAULTS: Prefs = { theme: 'dark', density: 'comfortable', autoFetch: 5, changesView: 'list', editor: 'auto', editorCommand: '', terminal: 'auto', terminalCommand: '' };
 
 function read(): Prefs {
   try {

@@ -13,6 +13,7 @@ import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, typ
 import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
 import { Sidebar } from './Sidebar';
 import { NewRepoDialog } from './NewRepoDialog';
+import { InitRepoDialog } from './InitRepoDialog';
 import { AddRemoteDialog, remoteNameProblem, remoteUrlProblem } from './RemoteDialog';
 import { CommandPalette, type Command } from './CommandPalette';
 import { OpPanel, OpPill } from './OpProgress';
@@ -30,8 +31,9 @@ import { ActionsView, RunStateIcon, type ActionsSection } from './ActionsView';
 import {
   IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
   IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp, IconFile, IconKey, IconCloud, IconLaptop, IconHome,
-  IconPull, IconIssue, IconActions, IconPlay,
+  IconPull, IconIssue, IconActions, IconPlay, IconCompare, IconCode, IconTerminal,
 } from './icons';
+import { CompareView, type CompareSel } from './CompareView';
 
 type Undo = { label?: string; run: () => Promise<unknown> };
 type NetAction = 'fetch' | 'pull' | 'push';
@@ -165,7 +167,8 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const [lastFetch, setLastFetch] = useState(0);
   const panes = useLayout();
   /** History (commit graph), the repo's pull requests or issues, or its CI (Actions). */
-  const [view, setView] = useState<'history' | 'pulls' | 'issues' | 'actions'>('history');
+  const [view, setView] = useState<'history' | 'pulls' | 'issues' | 'actions' | 'compare'>('history');
+  const [cmpSel, setCmpSel] = useState<CompareSel>({ base: '', head: '', direct: false });
   const [actionsSection, setActionsSection] = useState<ActionsSection>('runs');
   const [dispatchTick, setDispatchTick] = useState(0);
   const [latestRuns, setLatestRuns] = useState<WorkflowRun[] | null>(null);
@@ -174,7 +177,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const [openPulls, setOpenPulls] = useState<PullRequest[] | null>(null);
   const [pullsError, setPullsError] = useState<string | null>(null);
   const [pullsTick, setPullsTick] = useState(0);
-  const [createPull, setCreatePull] = useState<{ head?: string } | null>(null);
+  const [createPull, setCreatePull] = useState<{ head?: string; base?: string } | null>(null);
   const [issueFilter, setIssueFilter] = useState<IssueFilter>('open');
   const [issueSel, setIssueSel] = useState<number | null>(null);
   const [createIssue, setCreateIssue] = useState(false);
@@ -412,6 +415,40 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   }, []);
 
   const headName = data?.repo.head?.branch ?? 'HEAD';
+
+  /** The branch most things get merged into: the default branch as this repo knows it. */
+  function mainBranch(): string {
+    const refs = data?.repo.refs ?? [];
+    const def = data?.repo.defaultBranch ?? refs.find((r) => r.isDefault)?.name;
+    if (def && refs.some((r) => r.name === def)) return def;
+    for (const n of ['main', 'master', 'origin/main', 'origin/master', 'develop']) if (refs.some((r) => r.name === n)) return n;
+    return refs.find((r) => r.kind !== 'tag')?.name ?? '';
+  }
+
+  /** Open the Compare view. No head: what's checked out (local) or keep what was there. */
+  function openCompare(head?: string, base?: string) {
+    const cur = provider.kind === 'local' ? data?.repo.head?.branch ?? data?.repo.head?.sha ?? '' : '';
+    const main = mainBranch();
+    let h = head ?? (cmpSel.head || cur);
+    const b = base ?? (cmpSel.base || main);
+    if (head === undefined && !cmpSel.head && (!h || h === b)) {
+      // On the main branch: compare the branch worked on most recently instead.
+      const other = [...(data?.repo.refs ?? [])]
+        .filter((r) => r.kind !== 'tag' && r.name !== b && !r.name.endsWith('/HEAD') && r.sha !== data?.repo.refs.find((x) => x.name === b)?.sha)
+        .sort((x, y) => (x.kind === 'local' ? 0 : 1) - (y.kind === 'local' ? 0 : 1) || (y.date ?? 0) - (x.date ?? 0))[0];
+      if (other) h = other.name;
+    }
+    setCmpSel({ ...cmpSel, base: b === h ? '' : b, head: h });
+    setView('compare');
+  }
+
+  const editorHint = prefs.editor === 'custom' ? `\n${prefs.editorCommand || 'Custom command (set it in Settings)'}` : prefs.editor && prefs.editor !== 'auto' ? '' : '\nVS Code or another editor found on this computer (change it in Settings)';
+  function openEditor(file?: string) {
+    ops?.openInEditor(file).catch((e) => toast('err', e.message || String(e)));
+  }
+  function openTerminal() {
+    ops?.openTerminal().catch((e) => toast('err', e.message || String(e)));
+  }
   /** Undo for a detached checkout: back to the branch (or commit) we were on. */
   const backToHead = (): Undo | undefined => {
     const h = data?.repo.head;
@@ -538,6 +575,10 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         });
         items.push({ separator: true });
       }
+      if (provider.compare) {
+        const main = mainBranch();
+        items.push({ label: name === main ? 'Compare…' : `Compare with ${main}`, icon: <IconCompare size={14} />, onClick: () => openCompare(name, name === main ? '' : main) });
+      }
       items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(name) });
       openMenu(e, items);
       return;
@@ -594,6 +635,12 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     if (pr) items.push({ label: `Show pull request #${pr.number}`, icon: <IconPull size={14} />, onClick: () => showPull(pr.number) });
     else if (branch) items.push({ label: 'New pull request…', icon: <IconPull size={14} />, onClick: () => setCreatePull({ head: branch }) });
     items.push({ separator: true });
+    if (isHead) {
+      const main = mainBranch();
+      items.push({ label: main && main !== name ? `Compare with ${main}` : 'Compare…', icon: <IconCompare size={14} />, onClick: () => openCompare(name, main !== name ? main : '') });
+    } else {
+      items.push({ label: `Compare with ${headName}`, icon: <IconCompare size={14} />, hint: `What ${name} has that ${headName} doesn’t`, onClick: () => openCompare(name, data.repo.head?.branch ?? data.repo.head?.sha ?? 'HEAD') });
+    }
     items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(name) });
     openMenu(e, items);
   }
@@ -756,6 +803,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     items.push({ label: 'Create branch here…', icon: <IconPlus size={14} />, onClick: () => newBranch(c.sha, short) });
     items.push({ label: 'Create tag here…', icon: <IconTag size={14} />, onClick: () => newTag(c.sha, short) });
     if (!isHead) items.push({ label: 'Check out this commit (detached)', icon: <IconBranch size={14} />, onClick: () => run('Checkout', () => ops.checkoutCommit(c.sha), { ok: `Checked out ${short}`, undo: backToHead() }) });
+    if (!isHead) items.push({ label: `Compare with ${headName}`, icon: <IconCompare size={14} />, onClick: () => openCompare(c.sha, data.repo.head?.branch ?? data.repo.head?.sha ?? 'HEAD') });
     items.push({ label: 'Copy commit id', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(c.sha) });
     openMenu(e, items);
   }
@@ -831,6 +879,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   // next to Push. The popover opens on click, or by itself after a sign-in failure.
   const [access, setAccess] = useState<{ reason?: string } | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [initing, setIniting] = useState(false);
   const [addingRemote, setAddingRemote] = useState(false);
   const remotesKey = (data?.repo.remotes ?? []).map((r) => `${r.name} ${r.url}`).join('|');
   const [accessState, setAccessState] = useState<AccessState>(() => accessCache.get(provider.key) ?? { reports: null, checking: false });
@@ -1229,6 +1278,11 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       add(A, 'dispatch', 'Run workflow…', () => (setView('actions'), setDispatchTick((t) => t + 1)), { icon: <IconPlay size={14} />, keywords: 'ci actions workflow_dispatch trigger start' });
       if (actionsHost.can.deployments) add(A, 'deployments', 'Show deployments', () => (setView('actions'), setActionsSection('deployments')), { icon: <IconActions size={14} />, keywords: 'environments deploy release' });
     }
+    if (provider.compare) add(A, 'compare', 'Compare branches…', () => openCompare(), { icon: <IconCompare size={14} />, keywords: 'compare diff branches commits tags ahead behind' });
+    if (ops) {
+      add(A, 'editor', 'Open in editor', () => openEditor(), { icon: <IconCode size={14} />, keywords: 'vs code vscode cursor ide editor' });
+      add(A, 'terminal', 'Open terminal here', () => openTerminal(), { icon: <IconTerminal size={14} />, keywords: 'shell console powershell cmd bash command line' });
+    }
     add(A, 'reload', 'Reload', () => load(true), { icon: <IconRefresh size={14} />, keywords: 'refresh' });
     const web = data.repo.webUrl;
     if (web) add(A, 'web', 'Open on the web', () => window.open(web, '_blank'), { icon: <IconExternal size={14} /> });
@@ -1319,9 +1373,14 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               {opTitle(wc.state)}
             </button>
           )}
-          {(pullHost || actionsHost) && (
+          {(pullHost || actionsHost || provider.compare) && (
             <div className="seg small view-seg" role="tablist">
               <button className={view === 'history' ? 'on' : ''} onClick={() => setView('history')} title="Commit history">History</button>
+              {provider.compare && (
+                <button className={view === 'compare' ? 'on' : ''} onClick={() => openCompare()} title="Compare two branches, tags or commits">
+                  <IconCompare size={13} /> Compare
+                </button>
+              )}
               {pullHost && (
                 <button className={view === 'pulls' ? 'on' : ''} onClick={() => setView('pulls')} title={`Pull requests on ${pullHost.label}${pullsError ? `\n${pullsError}` : ''}`}>
                   <IconPull size={13} /> Pull requests
@@ -1346,7 +1405,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         </div>
         <label className="search">
           <IconSearch size={14} />
-          <input ref={searchRef} placeholder={view === 'pulls' ? 'Search pull requests…' : view === 'issues' ? 'Search issues…' : view === 'actions' ? (actionsSection === 'deployments' ? 'Search deployments…' : actionsSection === 'workflows' ? 'Search workflows…' : 'Search runs…') : 'Search commits, authors, ids…'} value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input ref={searchRef} placeholder={view === 'compare' ? 'Filter commits and files…' : view === 'pulls' ? 'Search pull requests…' : view === 'issues' ? 'Search issues…' : view === 'actions' ? (actionsSection === 'deployments' ? 'Search deployments…' : actionsSection === 'workflows' ? 'Search workflows…' : 'Search runs…') : 'Search commits, authors, ids…'} value={query} onChange={(e) => setQuery(e.target.value)} />
           {query && <button className="clear" onClick={() => setQuery('')}>×</button>}
         </label>
         <div className="actions">
@@ -1415,6 +1474,16 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               </button>
             </span>
           )}
+          {ops && (
+            <>
+              <button className="icon-btn" onClick={() => openEditor()} title={'Open in editor' + editorHint}>
+                <IconCode />
+              </button>
+              <button className="icon-btn" onClick={() => openTerminal()} title="Open a terminal in this folder">
+                <IconTerminal />
+              </button>
+            </>
+          )}
           <button className="icon-btn" disabled={loading} onClick={() => (load(true), reloadPulls(), issues.reload())} title="Reload">
             <IconRefresh className={loading ? 'spin' : ''} />
           </button>
@@ -1427,8 +1496,14 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       {error && !data ? (
         <div className="center-msg">
           <div className="error-box big">{error}</div>
+          {provider.kind === 'local' && /^Not a git repository/.test(error) && (
+            <p className="muted small">This folder isn’t under version control yet. You can make it a repository.</p>
+          )}
           <div className="row-gap">
-            <button className="btn primary" onClick={() => load()}>Try again</button>
+            {provider.kind === 'local' && /^Not a git repository/.test(error) && (
+              <button className="btn primary" onClick={() => setIniting(true)}><IconPlus size={14} /> Create a repository here</button>
+            )}
+            <button className={'btn' + (provider.kind === 'local' && /^Not a git repository/.test(error) ? '' : ' primary')} onClick={() => load()}>Try again</button>
             <button className="btn" onClick={() => (location.hash = '#/')}>Start screen</button>
           </div>
         </div>
@@ -1458,7 +1533,28 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             onRemoteMenu={ops ? remoteMenu : undefined}
             onAddRemote={ops ? () => setAddingRemote(true) : undefined}
           />
-          {view === 'issues' && issueHost ? (
+          {view === 'compare' && provider.compare ? (
+            <CompareView
+              provider={provider}
+              refs={data.repo.refs}
+              sel={cmpSel}
+              setSel={setCmpSel}
+              active={active && !palette}
+              query={query}
+              onShowCommit={(sha) => {
+                if (!layout.index.has(sha)) return false;
+                setView('history');
+                jump(sha);
+                return true;
+              }}
+              onNewPull={pullHost ? (b, h) => {
+                const ref = (n: string) => data.repo.refs.find((r) => r.name === n);
+                const hb = ref(h) ? serverBranch(ref(h)!) : undefined;
+                const bb = ref(b) ? serverBranch(ref(b)!) : undefined;
+                setCreatePull({ head: hb ?? h, base: bb ?? b });
+              } : undefined}
+            />
+          ) : view === 'issues' && issueHost ? (
             <IssuesView
               host={issueHost}
               openIssues={issues.list}
@@ -1614,6 +1710,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           commits={data.commits}
           ops={ops}
           initialHead={createPull.head}
+          initialBase={createPull.base}
           openPulls={openPulls}
           onCancel={() => setCreatePull(null)}
           onOpenExisting={(n) => {
@@ -1666,6 +1763,15 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           localRemotes={data.repo.remotes}
           onClose={() => setPublishing(false)}
           onPublished={() => { toast('ok', 'Published'); load(true); }}
+        />
+      )}
+      {initing && (
+        <InitRepoDialog
+          initialFolder={provider.key}
+          onClose={() => {
+            setIniting(false);
+            load();
+          }}
         />
       )}
       {addingRemote && data && (

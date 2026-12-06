@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { workspaceApi, type RepoSummary, type Workspace } from '../providers/local';
 import { timeAgo } from '../lib/format';
-import { IconBranch, IconClose, IconFolder, IconRefresh, IconSearch } from './icons';
+import { IconBranch, IconClose, IconFolder, IconPlus, IconRefresh, IconSearch } from './icons';
+import { InitRepoDialog } from './InitRepoDialog';
 import { routeFor } from './routes';
 import { desktop as desktopApi } from '../lib/desktop';
 
@@ -40,6 +41,7 @@ export function LocalRepos() {
   const [ws, setWs] = useState<Workspace | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [initing, setIniting] = useState(false);
   const [filter, setFilter] = useState('');
   const [adding, setAdding] = useState(false);
   const [newPath, setNewPath] = useState('');
@@ -97,12 +99,14 @@ export function LocalRepos() {
           <IconSearch size={14} />
           <input placeholder="Filter repositories" value={filter} onChange={(e) => setFilter(e.target.value)} />
         </label>
+        <button className="btn small" onClick={() => setIniting(true)} title="Turn a folder into a git repository (git init)"><IconPlus size={14} /> New repository</button>
         <button className="btn small" onClick={addClicked}><IconFolder size={14} /> Add folder</button>
         <button className="btn small" onClick={discover} disabled={scanning} title="Look for repositories in your home folder">
           <IconRefresh size={14} className={scanning ? 'spin' : ''} /> {scanning ? 'Scanning…' : 'Rescan'}
         </button>
       </div>
 
+      {initing && <InitRepoDialog onClose={() => setIniting(false)} />}
       {adding && (
         <form className="lr-add" onSubmit={(e) => { e.preventDefault(); add(newPath); }}>
           <input autoFocus placeholder="Full path of a folder with projects, e.g. C:\Users\you\code" value={newPath} onChange={(e) => setNewPath(e.target.value)} />
