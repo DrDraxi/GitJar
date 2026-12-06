@@ -65,3 +65,7 @@ export const IconStop = make(<rect x="6" y="6" width="12" height="12" rx="2" />)
 export const IconActions = make(<><circle cx="12" cy="12" r="9" /><path d="M10 8.5v7l5.5-3.5z" /></>);
 export const IconRocket = make(<><path d="M5 15c-1.5 1.3-2 4-2 6 2 0 4.7-.5 6-2" /><path d="M9 18 6 15c1.5-4.5 5.5-11 15-12-1 9.5-7.5 13.5-12 15z" /><circle cx="15" cy="9" r="1.6" /></>);
 export const IconClock = make(<><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>);
+export const IconCompare = make(<><circle cx="6" cy="6" r="2.2" /><circle cx="18" cy="18" r="2.2" /><path d="M6 8.2V15a3 3 0 0 0 3 3h4" /><path d="m11 15.5 2.5 2.5-2.5 2.5" /><path d="M18 15.8V9a3 3 0 0 0-3-3h-4" /><path d="M13 8.5 10.5 6 13 3.5" /></>);
+export const IconSwap = make(<><path d="M7 4 3 8l4 4" /><path d="M3 8h14" /><path d="m17 12 4 4-4 4" /><path d="M21 16H7" /></>);
+export const IconTerminal = make(<><rect x="3" y="4.5" width="18" height="15" rx="2" /><path d="m7 10 3 2.5L7 15" /><path d="M12.5 15H17" /></>);
+export const IconCode = make(<><path d="m8 7-5 5 5 5" /><path d="m16 7 5 5-5 5" /><path d="m13.5 4-3 16" /></>);

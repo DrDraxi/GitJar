@@ -1,4 +1,4 @@
-import type { Commit, CommitDetail, FileChange, Provider, Ref, RepoData } from '../types';
+import type { Commit, CommitDetail, Comparison, FileChange, Provider, Ref, RepoData } from '../types';
 import { clip, markSubmodule } from '../lib/diff';
 import { dateOrder, pool } from '../lib/order';
 import type { ResolvedToken } from '../lib/store';
@@ -7,6 +7,9 @@ import { basicAuth } from '../lib/clone';
 import { deleteBranchViaApi, encodeBranchPath } from '../lib/branchDelete';
 
 const API = 'https://api.github.com';
+
+/** A branch / tag / sha in a URL path: keep the slashes of feature/x. */
+const refPath = (r: string) => encodeURIComponent(r).replace(/%2F/gi, '/');
 
 /** Accepts "owner/repo" or any github.com URL pointing into a repo. */
 export function parseGithubInput(input: string): { owner: string; repo: string } | null {
@@ -96,6 +99,18 @@ export function githubProvider(owner: string, repo: string): Provider {
     }
     throw new GitHubError(msg);
   }
+
+  const ghFile = (f: any): FileChange => markSubmodule({
+    path: f.filename,
+    oldPath: f.previous_filename,
+    status: ({ added: 'added', removed: 'deleted', renamed: 'renamed', copied: 'copied' } as Record<string, FileChange['status']>)[f.status] || 'modified',
+    additions: f.additions,
+    deletions: f.deletions,
+    // GitHub omits `patch` for binary files and for very large diffs.
+    binary: !f.patch && !f.changes,
+    ...clip(f.patch),
+    ...(!f.patch && f.changes ? { truncated: true } : {}),
+  });
 
   const restCommit = (c: any): Commit => ({
     sha: c.sha,
@@ -281,12 +296,6 @@ export function githubProvider(owner: string, repo: string): Provider {
 
     async getCommit(sha): Promise<CommitDetail> {
       const c = await gh<any>(`${base}/commits/${sha}`);
-      const statusMap: Record<string, FileChange['status']> = {
-        added: 'added',
-        removed: 'deleted',
-        renamed: 'renamed',
-        copied: 'copied',
-      };
       return {
         sha: c.sha,
         parents: c.parents.map((p: any) => p.sha),
@@ -298,17 +307,25 @@ export function githubProvider(owner: string, repo: string): Provider {
         message: c.commit.message,
         avatarUrl: c.author?.avatar_url,
         webUrl: c.html_url,
-        files: (c.files || []).map((f: any): FileChange => markSubmodule({
-          path: f.filename,
-          oldPath: f.previous_filename,
-          status: statusMap[f.status] || 'modified',
-          additions: f.additions,
-          deletions: f.deletions,
-          // GitHub omits `patch` for binary files and for very large diffs.
-          binary: !f.patch && !f.changes,
-          ...clip(f.patch),
-          ...(!f.patch && f.changes ? { truncated: true } : {}),
-        })),
+        files: (c.files || []).map(ghFile),
+      };
+    },
+
+    async compare(baseRev, headRev): Promise<Comparison> {
+      const c = await gh<any>(`${base}/compare/${refPath(baseRev)}...${refPath(headRev)}?per_page=100`);
+      const files: FileChange[] = (c.files || []).map(ghFile);
+      return {
+        base: c.base_commit?.sha,
+        head: c.commits?.length ? c.commits[c.commits.length - 1].sha : c.merge_base_commit?.sha,
+        mergeBase: c.merge_base_commit?.sha,
+        ahead: c.ahead_by ?? 0,
+        behind: c.behind_by ?? 0,
+        // Oldest first from the API; GitHub lists at most 250 here.
+        commits: (c.commits || []).map(restCommit).reverse(),
+        files,
+        // The compare API stops at 300 files.
+        truncated: files.length >= 300 || (c.total_commits ?? 0) > (c.commits?.length ?? 0),
+        webUrl: c.html_url,
       };
     },
 
