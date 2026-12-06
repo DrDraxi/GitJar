@@ -1,4 +1,4 @@
-// CI on GitHub Actions and Gitea / Forgejo Actions: workflow runs with their
+// CI on GitHub Actions and Gitea / Forgejo Actions (GitLab pipelines in gitlab.ts): workflow runs with their
 // jobs, steps and logs, re-running and cancelling, workflows (turn on / off,
 // run by hand with their inputs), and GitHub deployments and environments.
 // Same as pull requests: a repo browsed on the server, or a local clone whose
@@ -9,6 +9,7 @@ import { kindOf } from './remoteAuth';
 import { desktop } from './desktop';
 import { call } from '../providers/local';
 import type { RepoInfo } from '../types';
+import { gitlabActions, gitlabRemote } from './gitlab';
 
 /** One word for where a run, job or step is: running, or how it ended. */
 export type RunState = 'queued' | 'waiting' | 'running' | 'success' | 'failure' | 'cancelled' | 'skipped' | 'neutral';
@@ -143,7 +144,7 @@ export interface RunFilter {
 }
 
 export interface ActionsHost {
-  kind: 'github' | 'gitea';
+  kind: 'github' | 'gitea' | 'gitlab';
   host: string;
   owner: string;
   repo: string;
@@ -173,7 +174,7 @@ export interface ActionsHost {
   deleteDeployment(d: Deployment): Promise<void>;
 }
 
-/** Where a repo's CI lives, or null (GitLab, no remote, a server with no connection). */
+/** Where a repo's CI lives (GitLab: pipelines), or null (no remote, a server with no connection). */
 export function actionsHostFor(kind: RepoInfo['kind'], key: string, repo?: RepoInfo): ActionsHost | null {
   if (kind === 'github') {
     const [owner, name] = key.split('/');
@@ -183,9 +184,15 @@ export function actionsHostFor(kind: RepoInfo['kind'], key: string, repo?: RepoI
     const [host, owner, name] = key.split('/');
     return giteaActions(host, owner, name);
   }
+  if (kind === 'gitlab') {
+    const i = key.indexOf('/');
+    return gitlabActions(key.slice(0, i), key.slice(i + 1));
+  }
   if (kind !== 'local' || !repo?.remotes?.length) return null;
   const order = [...repo.remotes].sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin'));
   for (const r of order) {
+    const g = gitlabRemote(r.url);
+    if (g) return { ...gitlabActions(g.host, g.path), remote: r.name };
     const p = parseRemote(r.url);
     if (!p) continue;
     const k: ConnKind | null = p.host === GITHUB_HOST ? 'github' : kindOf(p.host);

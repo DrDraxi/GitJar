@@ -9,6 +9,7 @@ import { clip, markSubmodule, parseGitDiff } from './diff';
 import { GITHUB_HOST, resolveTokens, type ConnKind } from './connections';
 import { kindOf } from './remoteAuth';
 import type { ResolvedToken } from './store';
+import { gitlabPulls, gitlabRemote } from './gitlab';
 
 export type PullState = 'open' | 'closed' | 'merged';
 export type MergeMethod = 'merge' | 'squash' | 'rebase';
@@ -140,7 +141,7 @@ export interface RepoPullSettings {
 }
 
 export interface PullHost {
-  kind: 'github' | 'gitea';
+  kind: 'github' | 'gitea' | 'gitlab';
   host: string;
   owner: string;
   repo: string;
@@ -175,8 +176,8 @@ export function parseRemote(url: string): { host: string; owner: string; repo: s
 }
 
 /**
- * Where a repo's pull requests live, or null when there's nowhere GitJar can
- * read them (GitLab, a server with no connection, no remote).
+ * Where a repo's pull requests (GitLab: merge requests) live, or null when
+ * there's nowhere GitJar can read them (a server with no connection, no remote).
  */
 export function pullHostFor(kind: RepoInfo['kind'], key: string, repo?: RepoInfo): PullHost | null {
   if (kind === 'github') {
@@ -187,10 +188,16 @@ export function pullHostFor(kind: RepoInfo['kind'], key: string, repo?: RepoInfo
     const [host, owner, name] = key.split('/');
     return giteaPulls(host, owner, name);
   }
+  if (kind === 'gitlab') {
+    const i = key.indexOf('/');
+    return gitlabPulls(key.slice(0, i), key.slice(i + 1));
+  }
   if (kind !== 'local' || !repo?.remotes?.length) return null;
   // origin first, then the rest in order.
   const order = [...repo.remotes].sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin'));
   for (const r of order) {
+    const g = gitlabRemote(r.url);
+    if (g) return { ...gitlabPulls(g.host, g.path), remote: r.name };
     const p = parseRemote(r.url);
     if (!p) continue;
     const k: ConnKind | null = p.host === GITHUB_HOST ? 'github' : kindOf(p.host);
@@ -211,9 +218,9 @@ export type Req = <T>(method: string, path: string, body?: unknown, opts?: { tex
  * move on when a token gets 401 / 404, writes also on 403 (a read-only token
  * or a GitHub App without that permission), so a gh login can step in.
  */
-export function client(kind: 'github' | 'gitea', host: string, owner: string, explain: (res: Response, msg: string, auth: ResolvedToken, write: boolean) => string): Req {
+export function client(kind: 'github' | 'gitea' | 'gitlab', host: string, owner: string, explain: (res: Response, msg: string, auth: ResolvedToken, write: boolean) => string): Req {
   let preferred: string | null = null;
-  const api = kind === 'github' ? 'https://api.github.com' : `https://${host}/api/v1`;
+  const api = kind === 'github' ? 'https://api.github.com' : kind === 'gitlab' ? `https://${host}/api/v4` : `https://${host}/api/v1`;
   return async function req<T>(method: string, path: string, body?: unknown, opts: { text?: boolean } = {}): Promise<T> {
     const write = method !== 'GET';
     const list = await resolveTokens(kind, host, owner);
@@ -227,7 +234,9 @@ export function client(kind: 'github' | 'gitea', host: string, owner: string, ex
       const headers: Record<string, string> =
         kind === 'github'
           ? { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}) }
-          : { Accept: 'application/json', ...(auth.token ? { Authorization: `token ${auth.token}` } : {}) };
+          : kind === 'gitlab'
+            ? { Accept: 'application/json', ...(auth.token ? { Authorization: `Bearer ${auth.token}` } : {}) }
+            : { Accept: 'application/json', ...(auth.token ? { Authorization: `token ${auth.token}` } : {}) };
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       try {
         res = await fetch(api + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -235,7 +244,9 @@ export function client(kind: 'github' | 'gitea', host: string, owner: string, ex
         throw new PullError(
           kind === 'github'
             ? 'Could not reach GitHub.'
-            : `Could not reach ${host}. A self-hosted server must allow browser access: set ENABLED = true under [cors] in its app.ini (with the methods GET, POST, PATCH, PUT, DELETE).`,
+            : kind === 'gitlab'
+              ? `Could not reach ${host}. Check the host name; a self-hosted GitLab must allow browser access (CORS) to its API.`
+              : `Could not reach ${host}. A self-hosted server must allow browser access: set ENABLED = true under [cors] in its app.ini (with the methods GET, POST, PATCH, PUT, DELETE).`,
         );
       }
       if (res.ok) {
@@ -250,7 +261,12 @@ export function client(kind: 'github' | 'gitea', host: string, owner: string, ex
     let msg = '';
     try {
       const j = await res.json();
-      msg = j.message || '';
+      msg = typeof j.message === 'string' ? j.message : '';
+      // GitLab: { message: { field: ["is invalid"] } } or { error: "..." }.
+      if (j.message && typeof j.message === 'object') {
+        msg = Object.entries(j.message).map(([k, v]) => (k === 'base' ? '' : k + ' ') + (Array.isArray(v) ? v.join(', ') : String(v))).join('; ');
+      }
+      if (!msg && typeof j.error === 'string') msg = j.error;
       // GitHub puts the useful part in errors[] for 422s.
       const extra = (j.errors || []).map((e: any) => e.message || (e.code === 'custom' ? '' : `${e.field} ${e.code}`)).filter(Boolean);
       if (extra.length) msg = `${msg ? msg + ': ' : ''}${extra.join('; ')}`;
