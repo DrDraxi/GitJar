@@ -114,6 +114,10 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        // Updates: the UI checks git.jares.io/update/latest.json (see worker/)
+        // and installs the signed NSIS installer from the GitHub release.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![api])
         // Closing the last window while git is pulling or pushing: git would
         // keep running unseen and hold the repository's locks. Ask first, and
