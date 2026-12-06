@@ -161,6 +161,12 @@ export interface LocalOps {
   deleteBranch(name: string, force: boolean): Promise<void>;
   renameBranch(from: string, to: string): Promise<void>;
   createTag(name: string, at: string): Promise<void>;
+  /** Delete a local tag (git tag -d). */
+  deleteTag(name: string): Promise<void>;
+  /** Push one tag to a remote, or every tag when `name` is empty (git push --tags). */
+  pushTag(remote: string, name: string, opId?: string): Promise<{ output: string; via?: string }>;
+  /** Delete a tag on a remote (git push --delete). */
+  deleteRemoteTag(remote: string, name: string, opId?: string): Promise<{ output: string; via?: string }>;
   /** Open a repo file in its default app, or show it in the file manager. */
   openFile(path: string, reveal: boolean): Promise<void>;
   /** The index as a tree id, to undo a stage / unstage exactly. */
@@ -183,6 +189,9 @@ export interface LocalOps {
   setRemoteUrl(name: string, url: string): Promise<void>;
 }
 
+/** How Pull joins diverged history: '' = fast-forward only. */
+export type PullMode = '' | 'merge' | 'rebase';
+
 export interface Provider {
   kind: ProviderKind;
   /** Key used for routing / recents */
@@ -192,7 +201,11 @@ export interface Provider {
   checkout?(ref: Ref): Promise<void>;
   /** `via` names the sign-in git used, when GitJar offered one. */
   /** `opId`: report live progress under this id (see lib/progress.ts). */
-  action?(name: 'fetch' | 'pull' | 'push' | 'submodule-update', opts?: { opId?: string }): Promise<{ output: string; via?: string }>;
+  /**
+   * mode (pull): '' fast-forward only, 'merge' or 'rebase' when the branch has diverged.
+   * force (push): --force-with-lease, refused unless the server's branch is still at `expect`.
+   */
+  action?(name: 'fetch' | 'pull' | 'push' | 'submodule-update', opts?: { opId?: string; mode?: PullMode; force?: boolean; expect?: string }): Promise<{ output: string; via?: string }>;
   /**
    * Delete a branch on the server. Local repos take a remote-tracking name
    * ("origin/feature") and push the delete; hosted repos take the branch name
