@@ -131,7 +131,61 @@ export interface Stash {
   message: string;
 }
 
-export type ResetMode = 'soft' | 'mixed' | 'hard';
+/** keep: move the branch but keep uncommitted changes (git reset --keep). */
+export type ResetMode = 'soft' | 'mixed' | 'hard' | 'keep';
+
+/** A commit an interactive rebase can rewrite. */
+export interface PlanCommit {
+  sha: string;
+  subject: string;
+  body: string;
+  author: string;
+  /** unix seconds */
+  date: number;
+  /** Already on a remote branch: rewriting it means a force-push. */
+  pushed: boolean;
+}
+
+export interface RebasePlan {
+  /** Commits from the one picked up to HEAD, oldest first. */
+  commits: PlanCommit[];
+  /** What they go on top of; missing when the repo's first commit is included. */
+  base?: string;
+  branch?: string;
+}
+
+export type RebaseAction = 'pick' | 'reword' | 'squash' | 'fixup' | 'drop';
+
+/** One line of the todo list, oldest first. */
+export interface RebaseStep {
+  action: RebaseAction;
+  sha: string;
+  /** reword: the new message (on a squash group's first commit, the combined commit's). */
+  message?: string;
+}
+
+export interface HeadInfo {
+  sha: string;
+  message: string;
+  pushed: boolean;
+  /** The repo's first commit. */
+  root: boolean;
+  merge: boolean;
+}
+
+/** Where HEAD has been (git reflog), newest first. */
+export interface ReflogEntry {
+  sha: string;
+  /** HEAD@{n} */
+  selector: string;
+  /** e.g. "commit: Fix x", "reset: moving to HEAD~1" */
+  action: string;
+  /** unix seconds, when HEAD moved */
+  date: number;
+  subject: string;
+  /** No branch or tag reaches it any more. */
+  lost: boolean;
+}
 
 /** Things only a repo on this computer can do (desktop app / `gitjar --serve`). */
 export interface LocalOps {
@@ -156,6 +210,14 @@ export interface LocalOps {
   revert(sha: string): Promise<string>;
   op(action: 'continue' | 'abort' | 'skip'): Promise<string>;
   reset(sha: string, mode: ResetMode): Promise<void>;
+  /** Commits from `from` to HEAD for the interactive rebase editor. */
+  rebasePlan(from: string): Promise<RebasePlan>;
+  /** Rewrite them: `steps` oldest first, every commit of the plan once. */
+  rebaseInteractive(from: string, steps: RebaseStep[]): Promise<string>;
+  headInfo(): Promise<HeadInfo>;
+  /** Take back the last commit (changes stay staged); returns its message. */
+  undoCommit(sha: string): Promise<string>;
+  reflog(limit?: number): Promise<ReflogEntry[]>;
   checkoutCommit(sha: string): Promise<void>;
   createBranch(name: string, at: string, checkout: boolean): Promise<void>;
   deleteBranch(name: string, force: boolean): Promise<void>;
