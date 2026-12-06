@@ -103,6 +103,16 @@ pub fn run(cwd: &Path, args: &[&str]) -> Result<String> {
     run_cmd(git(cwd, args))
 }
 
+/// Like `run`, with extra environment variables (they override GitJar's own,
+/// e.g. GIT_SEQUENCE_EDITOR for an interactive rebase).
+pub fn run_env(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+    let mut c = git(cwd, args);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    run_cmd(c)
+}
+
 /// Like `run`, but failures just give an empty string (e.g. no HEAD yet).
 pub(crate) fn run_ok(cwd: &Path, args: &[&str]) -> String {
     git(cwd, args)

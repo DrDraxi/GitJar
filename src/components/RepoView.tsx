@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Commit, CommitDetail, FileChange, Provider, PullMode, Ref, RepoData, ResetMode, Stash, WorkingCopy } from '../types';
+import type { Commit, CommitDetail, FileChange, Provider, PullMode, RebasePlan, RebaseStep, Ref, RepoData, ResetMode, Stash, WorkingCopy } from '../types';
 import { layoutGraph } from '../lib/graph';
 import { timeAgo } from '../lib/format';
 import { AccessLight, AccessPopover, type AccessState } from './AccessDialog';
@@ -11,7 +11,10 @@ import { DetailPanel } from './DetailPanel';
 import { DiffView, type Staging } from './DiffView';
 import { MergeView } from './MergeView';
 import { ContextMenu, DialogHost, refNameProblem, useDialogs, type MenuItem, type MenuState } from './Menu';
-import { WorkingCopyPanel, opTitle, type Run, type Side } from './WorkingCopyPanel';
+import { WorkingCopyPanel, opTitle, setCommitDraft, type Run, type Side } from './WorkingCopyPanel';
+import { RebaseEditor } from './RebaseEditor';
+import { ReflogDialog, type ReflogAction } from './ReflogDialog';
+import type { ReflogEntry } from '../types';
 import { Sidebar } from './Sidebar';
 import { NewRepoDialog } from './NewRepoDialog';
 import { AddRemoteDialog, remoteNameProblem, remoteUrlProblem } from './RemoteDialog';
@@ -31,7 +34,7 @@ import { ActionsView, RunStateIcon, type ActionsSection } from './ActionsView';
 import {
   IconBranch, IconCheck, IconCherry, IconChevron, IconCopy, IconDown, IconExternal, IconFetch, IconFolder, IconHub, IconLab, IconMerge, IconPencil, IconPlus,
   IconRebase, IconRefresh, IconReset, IconStash, IconTag, IconTea, IconSearch, IconTrash, IconUndo, IconUp, IconFile, IconKey, IconCloud, IconLaptop, IconHome,
-  IconPull, IconIssue, IconActions, IconPlay,
+  IconPull, IconIssue, IconActions, IconPlay, IconClock,
 } from './icons';
 
 type Undo = { label?: string; run: () => Promise<unknown> };
@@ -182,6 +185,8 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   const [issueFilter, setIssueFilter] = useState<IssueFilter>('open');
   const [issueSel, setIssueSel] = useState<number | null>(null);
   const [createIssue, setCreateIssue] = useState(false);
+  const [rebaseEdit, setRebaseEdit] = useState<{ from: string; plan: RebasePlan } | null>(null);
+  const [reflogOpen, setReflogOpen] = useState(false);
 
   /** The newest undoable step, for the toast's Undo button and Ctrl+Z. */
   const lastUndo = useRef<{ id: number; undo: Undo } | null>(null);
@@ -560,6 +565,83 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     run('Reset', () => ops.reset(c.sha, mode), { ok: `${headName} reset to ${short}` });
   }
 
+  /** Open the interactive rebase editor for the commits from `c` up to HEAD. */
+  async function editHistory(c: Commit) {
+    if (!ops) return;
+    try {
+      setRebaseEdit({ from: c.sha, plan: await ops.rebasePlan(c.sha) });
+    } catch (e: any) {
+      toast('err', e.message || String(e));
+    }
+  }
+
+  function rewriteHistory(from: string, steps: RebaseStep[]) {
+    if (!ops) return;
+    const before = data?.repo.head?.sha;
+    const kept = steps.filter((s) => s.action === 'pick' || s.action === 'reword').length;
+    setRebaseEdit(null);
+    run('Rebase', () => ops.rebaseInteractive(from, steps), {
+      ok: `Rewrote ${headName}: ${steps.length} commit${steps.length === 1 ? '' : 's'} → ${kept}`,
+      // Back to where the branch was; uncommitted changes stay (reset --keep).
+      undo: before ? { run: () => ops.reset(before, 'keep') } : undefined,
+    });
+  }
+
+  /** Take back the last commit: changes stay staged, its message goes back in the commit box. */
+  async function undoLastCommit() {
+    if (!ops) return;
+    let info;
+    try {
+      info = await ops.headInfo();
+    } catch (e: any) {
+      toast('err', e.message || String(e));
+      return;
+    }
+    if (info.merge) {
+      toast('err', 'The last commit is a merge. To take it back, reset to one of its parents from the history’s right-click menu.');
+      return;
+    }
+    const subject = info.message.split('\n')[0];
+    const ok = await confirm({
+      title: 'Undo last commit?',
+      body: (
+        <>
+          “{subject}” is taken off <b>{headName}</b>. Its changes go back to Staged and its message into the commit box, so you can change
+          them and commit again.
+          {info.pushed && <><br /><br /><b>It’s already pushed.</b> Committing again and pushing will need a force-push.</>}
+          {info.root && <><br /><br />It’s the first commit, so {headName} will have no commits until you commit again.</>}
+        </>
+      ),
+      confirm: 'Undo commit',
+    });
+    if (!ok) return;
+    const sha = info.sha;
+    let message = '';
+    const done = await run('Undo commit', async () => (message = await ops.undoCommit(sha)), {
+      ok: 'Commit undone; its changes are staged',
+      undo: { run: () => ops.reset(sha, 'soft') },
+    });
+    if (done) {
+      setCommitDraft(provider.key, message);
+      setSelected(WIP_SHA);
+    }
+  }
+
+  function reflogAction(what: ReflogAction, e: ReflogEntry) {
+    if (!ops) return;
+    const short = e.sha.slice(0, 7);
+    setReflogOpen(false);
+    if (what === 'show') return jump(e.sha);
+    if (what === 'branch') return newBranch(e.sha, `${short} ${e.subject}`);
+    if (what === 'cherry-pick') return run('Cherry-pick', () => ops.cherryPick(e.sha), { ok: `Cherry-picked ${short} onto ${headName}` });
+    if (what === 'checkout') return run('Checkout', () => ops.checkoutCommit(e.sha), { ok: `Checked out ${short}`, undo: backToHead() });
+    const before = data?.repo.head?.sha;
+    run('Reset', () => ops.reset(e.sha, 'keep'), {
+      ok: `${headName} reset to ${short}`,
+      undo: before ? { run: () => ops.reset(before, 'keep') } : undefined,
+    });
+  }
+
   const hostOf = (url?: string) => {
     try {
       return url ? new URL(url).host : '';
@@ -838,6 +920,22 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       hint: 'Add a new commit that undoes this one',
       onClick: () => run('Revert', () => ops.revert(c.sha), { ok: `Reverted ${short}` }),
     });
+    items.push({
+      label: isHead ? 'Edit recent commits… (interactive rebase)' : `Edit commits from here to ${headName}… (interactive rebase)`,
+      icon: <IconRebase size={14} />,
+      disabled: isMerge || opBusy,
+      hint: isMerge ? 'Start after the merge commit' : 'Reorder, squash, fixup, reword or drop this commit and the newer ones',
+      onClick: () => editHistory(c),
+    });
+    if (isHead) {
+      items.push({
+        label: 'Undo this commit, keep its changes',
+        icon: <IconUndo size={14} />,
+        disabled: isMerge || opBusy,
+        hint: 'git reset --soft HEAD~1: the changes go back to Staged and the message to the commit box',
+        onClick: () => undoLastCommit(),
+      });
+    }
     if (!isHead) {
       items.push({ separator: true });
       items.push({ label: `Reset ${headName} here, keep changes staged`, icon: <IconReset size={14} />, onClick: () => reset(c, 'soft'), disabled: opBusy, hint: 'git reset --soft' });
@@ -1402,6 +1500,25 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       add(A, 'stage', 'Stage all changes', () => run('Stage', () => ops.stage(), { ok: 'Staged everything', undoIndex: true }), { icon: <IconPlus size={14} /> });
       add(A, 'stash', 'Stash all changes…', stashAll, { icon: <IconStash size={14} /> });
     }
+    if (ops && data.repo.head?.sha) {
+      add(A, 'undocommit', 'Undo last commit', () => undoLastCommit(), { icon: <IconUndo size={14} />, keywords: 'reset soft uncommit take back' });
+      add(A, 'reflog', 'Show reflog (recover lost commits)…', () => setReflogOpen(true), { icon: <IconClock size={14} />, keywords: 'reflog lost recover undo reset history' });
+      const headCommit = commits[layout.index.get(data.repo.head.sha) ?? -1];
+      if (headCommit && headCommit.parents.length <= 1) {
+        add(A, 'rebase-i', 'Edit recent commits… (interactive rebase)', () => {
+          // Start at the oldest commit not pushed yet, else the last ten.
+          const ahead = headRef?.ahead ?? 0;
+          let c = headCommit;
+          const steps = ahead > 0 ? ahead - 1 : 9;
+          for (let i = 0; i < steps; i++) {
+            const p = commits[layout.index.get(c.parents[0]) ?? -1];
+            if (!p || p.parents.length !== 1) break;
+            c = p;
+          }
+          editHistory(c);
+        }, { icon: <IconRebase size={14} />, keywords: 'rebase interactive squash fixup reword reorder drop' });
+      }
+    }
     if (ops) {
       add(A, 'branch', 'Create branch…', () => newBranch(data.repo.head?.sha ?? 'HEAD', headName), { icon: <IconBranch size={14} />, keywords: 'new' });
     }
@@ -1611,6 +1728,11 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               </button>
             </span>
           )}
+          {ops && (
+            <button className="icon-btn" onClick={() => setReflogOpen(true)} title="Reflog: every commit you've been on, to recover lost ones">
+              <IconClock />
+            </button>
+          )}
           <button className="icon-btn" disabled={loading} onClick={() => (load(true), reloadPulls(), issues.reload())} title="Reload">
             <IconRefresh className={loading ? 'spin' : ''} />
           </button>
@@ -1799,6 +1921,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               run={run}
               openMenu={openMenu}
               busy={!!busy}
+              onUndoCommit={data?.repo.head?.sha ? undoLastCommit : undefined}
             />
           ) : (
             <DetailPanel
@@ -1873,6 +1996,24 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           localRemotes={data.repo.remotes}
           onClose={() => setPublishing(false)}
           onPublished={() => { toast('ok', 'Published'); load(true); }}
+        />
+      )}
+      {rebaseEdit && (
+        <RebaseEditor
+          plan={rebaseEdit.plan}
+          headName={headName}
+          onClose={() => setRebaseEdit(null)}
+          onStart={(steps) => rewriteHistory(rebaseEdit.from, steps)}
+        />
+      )}
+      {reflogOpen && ops && (
+        <ReflogDialog
+          ops={ops}
+          headName={headName}
+          headSha={data?.repo.head?.sha ?? undefined}
+          isLoaded={(sha) => layout.index.has(sha)}
+          onClose={() => setReflogOpen(false)}
+          onAction={reflogAction}
         />
       )}
       {addingRemote && data && (

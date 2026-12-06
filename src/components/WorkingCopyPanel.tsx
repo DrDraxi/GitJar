@@ -71,6 +71,15 @@ export type Run = (
 ) => Promise<boolean>;
 
 const drafts = new Map<string, { summary: string; body: string; coAuthors: Person[] }>();
+const DRAFT_EVENT = 'gitjar-commit-draft';
+
+/** Put a message in a repo's commit box (e.g. the one of a commit just undone). */
+export function setCommitDraft(repoKey: string, message: string) {
+  const [summary, ...rest] = message.split('\n');
+  const draft = { summary: summary.trim(), body: rest.join('\n').trim(), coAuthors: [] as Person[] };
+  drafts.set(repoKey, draft);
+  window.dispatchEvent(new CustomEvent(DRAFT_EVENT, { detail: { repoKey, ...draft } }));
+}
 
 const OP_LABEL: Record<OpState['kind'], string> = {
   merge: 'Merging',
@@ -151,7 +160,7 @@ function Section({ title, count, actions, children, tone }: {
   );
 }
 
-export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onOpen, run, openMenu, busy }: {
+export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onOpen, run, openMenu, busy, onUndoCommit }: {
   ops: LocalOps;
   repoKey: string;
   wc: WorkingCopy | null;
@@ -162,6 +171,8 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
   run: Run;
   openMenu: (e: React.MouseEvent, items: MenuItem[]) => void;
   busy: boolean;
+  /** Take back the last commit, its changes staged and its message in the box. */
+  onUndoCommit?: () => void;
 }) {
   const { confirm, prompt } = useDialogs();
   const draft = drafts.get(repoKey) ?? { summary: '', body: '', coAuthors: [] };
@@ -187,6 +198,19 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
       gone = true;
     };
   }, [ops, repoKey]);
+
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ repoKey: string; summary: string; body: string }>).detail;
+      if (d.repoKey !== repoKey) return;
+      setSummary(d.summary);
+      setBody(d.body);
+      setCoAuthors([]);
+      setAmend(false);
+    };
+    window.addEventListener(DRAFT_EVENT, on);
+    return () => window.removeEventListener(DRAFT_EVENT, on);
+  }, [repoKey]);
 
   // Forget selected files that went away.
   useEffect(() => {
@@ -650,6 +674,16 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
             <input type="checkbox" checked={amend} disabled={merging} onChange={(e) => toggleAmend(e.target.checked)} />
             <span>Amend</span>
           </label>
+          {onUndoCommit && (
+            <button
+              className="btn small ghost undo-commit"
+              disabled={busy || !!state}
+              onClick={onUndoCommit}
+              title="Take the last commit back: its changes go back to Staged and its message into this box (git reset --soft HEAD~1)"
+            >
+              <IconUndo size={13} /> Undo last commit
+            </button>
+          )}
           <button className="btn primary commit-btn" disabled={!canCommit} onClick={commit} title="Ctrl+Enter">
             {commitLabel}
           </button>

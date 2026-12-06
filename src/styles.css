@@ -1315,3 +1315,50 @@ label.check input { width: 15px; height: 15px; margin: 0; accent-color: var(--ac
 .chip-x { border: 0; background: none; color: var(--muted); cursor: pointer; display: inline-grid; place-items: center; padding: 2px; border-radius: 50%; }
 .chip-x:hover { color: var(--text); background: var(--panel-2); }
 .commit-settings .seg { width: 100%; }
+/* ---------- interactive rebase editor ---------- */
+.modal.rebase-editor { width: min(760px, 100%); gap: 12px; }
+.rb-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: min(56vh, 560px); overflow: auto; }
+.rb-row { border: 1px solid var(--line); border-radius: 9px; background: var(--bg-2); padding: 5px 8px; display: flex; flex-direction: column; gap: 5px; outline: none; }
+.rb-row:focus-visible, .rb-row.focus:focus-within { border-color: var(--accent); }
+.rb-row.dragging { border-color: var(--accent); box-shadow: 0 6px 20px var(--shadow); background: var(--panel-2); }
+.rb-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rb-grip { flex: none; color: var(--muted); cursor: grab; padding: 2px; touch-action: none; display: grid; place-items: center; }
+.rb-row.dragging .rb-grip { cursor: grabbing; }
+.rb-action { flex: none; width: 86px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font: inherit; font-size: 12px; color: var(--text); }
+.rb-sha { flex: none; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.rb-subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.rb-meta { flex: none; font-size: 11.5px; color: var(--muted); }
+.rb-note { font-size: 11.5px; color: var(--muted); padding-left: 120px; }
+.rb-note code { font-family: var(--mono); }
+.rb-message {
+  font: inherit; font-size: 12.5px; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; margin-left: 120px;
+  resize: vertical; outline: none; line-height: 1.45;
+}
+.rb-message:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+.rb-row.act-drop { opacity: 0.55; }
+.rb-row.act-drop .rb-subject { text-decoration: line-through; }
+.rb-row.act-squash, .rb-row.act-fixup { margin-left: 22px; border-style: dashed; }
+.rb-row.act-reword .rb-action { color: var(--accent-2); }
+.rb-row.act-drop .rb-action { color: var(--del); }
+.rb-row.act-squash .rb-action, .rb-row.act-fixup .rb-action { color: var(--warn); }
+.rb-summary { margin-right: auto; align-self: center; font-size: 12px; }
+.badge.warn { color: var(--warn-text); border-color: rgba(255, 181, 71, 0.45); background: rgba(255, 181, 71, 0.1); }
+.warn-box { background: rgba(255, 181, 71, 0.1); border: 1px solid rgba(255, 181, 71, 0.35); color: var(--warn-text); border-radius: 9px; padding: 9px 12px; line-height: 1.45; font-size: 12.5px; }
+
+/* ---------- reflog ---------- */
+.modal.reflog { width: min(780px, 100%); gap: 12px; }
+.rl-filter { display: flex; align-items: center; gap: 14px; }
+.rl-filter .search { max-width: none; margin-left: 0; }
+.rl-list { list-style: none; margin: 0; padding: 0; max-height: min(52vh, 520px); overflow: auto; border: 1px solid var(--line); border-radius: 9px; }
+.rl-row { display: flex; align-items: center; gap: 8px; padding: 0 10px; height: var(--row-h); cursor: default; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; }
+.rl-row:last-child { border-bottom: 0; }
+.rl-row:hover { background: var(--hover); }
+.rl-row.on { background: var(--row-active); }
+.rl-kind { flex: none; width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
+.rl-sha { flex: none; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.rl-subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-what { color: var(--muted); }
+.rl-time { flex: none; color: var(--muted); font-size: 11.5px; }
+.rl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rl-actions .icon-btn { margin-left: auto; }
+.undo-commit { flex: none; white-space: nowrap; }

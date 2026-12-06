@@ -30,7 +30,7 @@ pub struct StatusEntry {
 #[serde(rename_all = "camelCase")]
 pub struct OpState {
     /// "merge" | "rebase" | "cherry-pick" | "revert"
-    kind: &'static str,
+    pub kind: &'static str,
     /// What is being merged / picked / reverted, or the branch being rebased.
     #[serde(skip_serializing_if = "Option::is_none")]
     subject: Option<String>,
@@ -699,6 +699,8 @@ pub fn reset(root: &Path, sha: &str, mode: &str) -> Result<String> {
         "soft" => "--soft",
         "mixed" => "--mixed",
         "hard" => "--hard",
+        // Move the branch, keep uncommitted changes; refuses if they'd be lost.
+        "keep" => "--keep",
         _ => return Err(ApiError::bad("Unknown reset mode")),
     };
     run(root, &["reset", "-q", mode, assert_sha(sha)?])

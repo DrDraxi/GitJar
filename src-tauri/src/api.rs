@@ -100,6 +100,18 @@ fn dispatch_inner(route: &str, args: &Value) -> Result<Value> {
         "revert" => out(wt::revert(&repo()?, s(args, "sha")?)),
         "op" => out(wt::op(&repo()?, s(args, "action")?)),
         "reset" => out(wt::reset(&repo()?, s(args, "sha")?, s(args, "mode")?)),
+        "rebase/plan" => to_json(crate::history::rebase_plan(&repo()?, s(args, "from")?)?),
+        "rebase/interactive" => {
+            let steps: Vec<crate::history::Step> = args
+                .get("steps")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .ok_or_else(|| ApiError::bad("Missing \"steps\""))?;
+            out(crate::history::interactive_rebase(&repo()?, s(args, "from")?, &steps))
+        }
+        "commit/head-info" => to_json(crate::history::head_info(&repo()?)?),
+        "commit/undo" => Ok(json!({ "message": crate::history::undo_commit(&repo()?, opt(args, "sha"))? })),
+        "reflog" => to_json(crate::history::reflog(&repo()?, args.get("limit").and_then(Value::as_u64).unwrap_or(300) as usize)?),
         "checkout-commit" => out(wt::checkout_detached(&repo()?, s(args, "sha")?)),
         "branch/create" => out(wt::branch_create(&repo()?, s(args, "name")?, opt(args, "at"), flag(args, "checkout"))),
         "branch/delete" => out(wt::branch_delete(&repo()?, s(args, "name")?, flag(args, "force"))),

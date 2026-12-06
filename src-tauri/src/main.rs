@@ -8,6 +8,7 @@ mod commit_config;
 mod conflicts;
 mod git;
 mod github_auth;
+mod history;
 mod progress;
 mod server;
 mod workspace;
