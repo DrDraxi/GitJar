@@ -19,6 +19,17 @@ A clean, fast git GUI. It works as a **desktop app** for your local repositories
 
 Download `GitJar_<version>_x64-setup.exe` from the Releases page and run it. It installs for your user only (no admin rights), adds a Start menu entry, and uses the WebView2 runtime that ships with Windows 10/11. You need `git` on your PATH.
 
+After that GitJar keeps itself up to date: it checks for a new version at start and every few hours, and an **Update to X.Y.Z** button appears in the tab bar. Click it to download the signed installer and restart. The gear menu shows the version and has **Check for updates**.
+
+## Releasing
+
+Bump the version (`package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json`) in a PR and merge it. The **Release** workflow (`.github/workflows/release.yml`) sees the new version on `main`, builds the Windows installer, signs the update and publishes release `vX.Y.Z` with the installer, its `.sig` and `latest.json`. You can also start it by hand from the Actions tab.
+
+Installed apps ask `https://git.jares.io/update/latest.json`. Because the repo is private, the worker (`worker/index.js`) reads the newest release with a read-only token and passes the downloads through. One-time setup:
+
+1. Updater signing key: `npx tauri signer generate -w ~/.tauri/gitjar-updater.key`. Put the public key in `plugins.updater.pubkey` in `tauri.conf.json`, and the private key file's contents and its password in the repo's Actions secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Keep a backup: without this key, installed apps can't take updates.
+2. Worker token: a fine-grained GitHub token with *Contents: Read-only* on this repo only, set with `cd worker && npx wrangler secret put GITHUB_RELEASES_TOKEN`, then `npm run deploy:web`.
+
 ## Build from source
 
 Needs Node.js, Rust and (on Windows) WebView2.

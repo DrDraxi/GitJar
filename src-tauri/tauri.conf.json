@@ -26,5 +26,16 @@
         "installMode": "currentUser"
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVCNTAxNDJGMTg4MDkxMUYKUldRZmtZQVlMeFJRVy91TGxRU09SdzZvZU5vSEpCUTljZ09aem1wTTFuaGtHeFhqV3lTb3NxRUMK",
+      "endpoints": [
+        "https://git.jares.io/update/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
