@@ -65,6 +65,7 @@ interface Pill {
   remote?: boolean;
   tag?: boolean;
   head?: boolean;
+  ref: Ref;
 }
 
 /** Merge "main" + "origin/main" on the same commit into one pill. */
@@ -76,16 +77,16 @@ export function pillsFor(refs: Ref[], showRemoteIcon: boolean): Pill[] {
   for (const l of locals) {
     const twin = remotes.find((r) => r.name === l.upstream || r.name.split('/').slice(1).join('/') === l.name);
     if (twin) usedRemote.add(twin.name);
-    out.push({ key: 'l' + l.name, label: l.name, local: showRemoteIcon, remote: !!twin || !showRemoteIcon, head: l.isHead });
+    out.push({ key: 'l' + l.name, label: l.name, local: showRemoteIcon, remote: !!twin || !showRemoteIcon, head: l.isHead, ref: l });
   }
-  for (const r of remotes) if (!usedRemote.has(r.name)) out.push({ key: 'r' + r.name, label: r.name, remote: true });
-  for (const t of refs.filter((r) => r.kind === 'tag')) out.push({ key: 't' + t.name, label: t.name, tag: true });
+  for (const r of remotes) if (!usedRemote.has(r.name)) out.push({ key: 'r' + r.name, label: r.name, remote: true, ref: r });
+  for (const t of refs.filter((r) => r.kind === 'tag')) out.push({ key: 't' + t.name, label: t.name, tag: true, ref: t });
   out.sort((a, b) => Number(!!b.head) - Number(!!a.head));
   return out;
 }
 
 export function CommitList({
-  commits, layout, refsBySha, selected, onSelect, headSha, query, isLocal, wipCount, scrollTo, onRowMenu,
+  commits, layout, refsBySha, selected, onSelect, headSha, query, isLocal, wipCount, scrollTo, onRowMenu, onRefMenu,
 }: {
   commits: Commit[];
   layout: GraphLayout;
@@ -99,6 +100,8 @@ export function CommitList({
   scrollTo: { sha: string; n: number } | null;
   /** Right-click on a row (local repos). */
   onRowMenu?: (e: React.MouseEvent, c: Commit) => void;
+  /** Right-click on a branch / tag pill: that ref's own menu instead of the commit's. */
+  onRefMenu?: (e: React.MouseEvent, r: Ref) => void;
 }) {
   const ROW_H = commitRowHeight(usePrefs());
   const scroller = useRef<HTMLDivElement>(null);
@@ -204,7 +207,21 @@ export function CommitList({
                 <GraphCell row={row} width={graphW} isHead={c.sha === headSha} isWip={isWip} isMerge={c.parents.length > 1} avatar={c.avatarUrl} ROW_H={ROW_H} />
                 <div className="desc">
                   {pills.slice(0, 3).map((p) => (
-                    <span key={p.key} className={'pill' + (p.head ? ' head' : '') + (p.tag ? ' tag' : '')} title={p.label}>
+                    <span
+                      key={p.key}
+                      className={'pill' + (p.head ? ' head' : '') + (p.tag ? ' tag' : '')}
+                      title={onRefMenu ? `${p.label}\nRight-click for branch options` : p.label}
+                      onContextMenu={
+                        onRefMenu
+                          ? (e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              onSelect(c.sha);
+                              onRefMenu(e, p.ref);
+                            }
+                          : undefined
+                      }
+                    >
                       {p.head && <IconCheck size={12} />}
                       {p.tag ? <IconTag size={12} /> : null}
                       {p.local && <IconLaptop size={12} />}

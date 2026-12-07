@@ -84,8 +84,17 @@ export interface ConfirmOpts {
   danger?: boolean;
   /** An optional checkbox; its value comes back as `checked`. */
   checkbox?: { label: string; initial?: boolean; hint?: string };
+  /** More checkboxes, shown above `checkbox`; their values come back as `checks`, in order. */
+  checkboxes?: { label: React.ReactNode; initial?: boolean; hint?: string }[];
+  /** OK is greyed out while none of `checkboxes` is ticked. */
+  needsCheck?: boolean;
   /** A second way to go ahead, left of the main button; picking it returns `alt: true`. */
   alt?: { label: string; danger?: boolean; title?: string };
+}
+export interface ConfirmResult {
+  checked: boolean;
+  checks: boolean[];
+  alt?: boolean;
 }
 export interface PromptOpts extends ConfirmOpts {
   label?: string;
@@ -97,11 +106,11 @@ export interface PromptOpts extends ConfirmOpts {
 }
 
 type Pending =
-  | { kind: 'confirm'; opts: ConfirmOpts; resolve: (r: { checked: boolean; alt?: boolean } | null) => void }
+  | { kind: 'confirm'; opts: ConfirmOpts; resolve: (r: ConfirmResult | null) => void }
   | { kind: 'prompt'; opts: PromptOpts; resolve: (r: { value: string; checked: boolean } | null) => void };
 
 const DialogCtx = createContext<{
-  confirm: (o: ConfirmOpts) => Promise<{ checked: boolean; alt?: boolean } | null>;
+  confirm: (o: ConfirmOpts) => Promise<ConfirmResult | null>;
   prompt: (o: PromptOpts) => Promise<{ value: string; checked: boolean } | null>;
 } | null>(null);
 
@@ -114,7 +123,7 @@ export function useDialogs() {
 export function DialogHost({ children }: { children: React.ReactNode }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const confirm = useCallback(
-    (opts: ConfirmOpts) => new Promise<{ checked: boolean; alt?: boolean } | null>((resolve) => setPending({ kind: 'confirm', opts, resolve })),
+    (opts: ConfirmOpts) => new Promise<ConfirmResult | null>((resolve) => setPending({ kind: 'confirm', opts, resolve })),
     [],
   );
   const prompt = useCallback(
@@ -134,10 +143,11 @@ function Dialog({ pending, done }: { pending: Pending; done: () => void }) {
   const o = pending.opts;
   const [value, setValue] = useState(pending.kind === 'prompt' ? pending.opts.initial ?? '' : '');
   const [checked, setChecked] = useState(!!o.checkbox?.initial);
+  const [checks, setChecks] = useState(() => (o.checkboxes ?? []).map((c) => !!c.initial));
   const inputRef = useRef<HTMLInputElement>(null);
   const okRef = useRef<HTMLButtonElement>(null);
   const error = pending.kind === 'prompt' && value ? pending.opts.validate?.(value) ?? null : null;
-  const canOk = pending.kind === 'confirm' || ((!!value.trim() || !!pending.opts.optional) && !error);
+  const canOk = pending.kind === 'confirm' ? !o.needsCheck || checks.some(Boolean) : ((!!value.trim() || !!pending.opts.optional) && !error);
 
   useEffect(() => {
     if (pending.kind === 'prompt') {
@@ -151,13 +161,13 @@ function Dialog({ pending, done }: { pending: Pending; done: () => void }) {
     done();
   };
   const alt = () => {
-    if (pending.kind === 'confirm') pending.resolve({ checked, alt: true });
+    if (pending.kind === 'confirm') pending.resolve({ checked, checks, alt: true });
     done();
   };
   const ok = () => {
     if (!canOk) return;
     if (pending.kind === 'prompt') pending.resolve({ value: value.trim(), checked });
-    else pending.resolve({ checked });
+    else pending.resolve({ checked, checks });
     done();
   };
 
@@ -188,6 +198,12 @@ function Dialog({ pending, done }: { pending: Pending; done: () => void }) {
             {pending.opts.validate && <span className="dialog-error">{error}</span>}
           </label>
         )}
+        {o.checkboxes?.map((c, i) => (
+          <label key={i} className="check" title={c.hint}>
+            <input type="checkbox" checked={checks[i]} onChange={(e) => setChecks((xs) => xs.map((x, j) => (j === i ? e.target.checked : x)))} />
+            <span>{c.label}</span>
+          </label>
+        ))}
         {o.checkbox && (
           <label className="check" title={o.checkbox.hint}>
             <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />

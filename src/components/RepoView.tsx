@@ -687,14 +687,62 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     }
   };
 
+  /** Which remote a remote ref like "origin/feature" lives on, and how to name it. */
+  function serverTarget(name: string) {
+    const remote = ops ? (data?.repo.remotes ?? []).filter((x) => name.startsWith(x.name + '/')).sort((a, b) => b.name.length - a.name.length)[0] : undefined;
+    const branch = remote ? name.slice(remote.name.length + 1) : name;
+    const where = remote ? remote.name : provider.kind === 'github' ? 'GitHub' : hostOf(data?.repo.webUrl) || 'the server';
+    const closesPulls = provider.kind === 'github' || /github\.com/i.test(remote?.url ?? '');
+    return { remote, branch, where, closesPulls };
+  }
+
+  /** Delete a local branch and its copy on the server in one go. */
+  async function deleteLocalAndServer(local: Ref) {
+    const del = provider.deleteRemoteBranch;
+    const up = local.upstream;
+    if (!ops || !del || !up || local.isHead) return;
+    const { branch, where, closesPulls } = serverTarget(up);
+    const v = await confirm({
+      title: `Delete ${local.name} here and on ${where}?`,
+      body: (
+        <>
+          The branch is removed from your computer and from the server for everyone who uses it{closesPulls ? ', and open pull requests from it are closed' : ''}. This can’t be undone from GitJar.
+        </>
+      ),
+      checkboxes: [
+        { label: <>Delete local branch <b>{local.name}</b></>, initial: true, hint: 'git branch -d' },
+        { label: <>Delete <b>{up}</b> on {where}</>, initial: true, hint: 'git push --delete' },
+      ],
+      needsCheck: true,
+      checkbox: { label: 'Delete even if it has commits not merged anywhere', hint: 'git branch -D' },
+      confirm: 'Delete',
+      danger: true,
+    });
+    if (!v) return;
+    const [here, there] = v.checks;
+    const done = here && there ? (branch === local.name ? `Deleted ${branch} here and on ${where}` : `Deleted ${local.name} here and ${branch} on ${where}`) : here ? `Deleted ${local.name}` : `Deleted ${branch} on ${where}`;
+    run(
+      'Delete',
+      async () => {
+        // Local first: if git refuses (unmerged commits), the server copy is still there.
+        if (here) await ops.deleteBranch(local.name, v.checked);
+        return there ? del(up) : undefined;
+      },
+      {
+        ok: (o) => {
+          const via = (o as { via?: string } | undefined)?.via;
+          return via ? `${done} · using ${via}` : done;
+        },
+      },
+    );
+  }
+
   /** Delete a branch on the server, after saying what that means. */
   async function deleteOnServer(name: string) {
     const del = provider.deleteRemoteBranch;
     if (!del || !data) return;
     const isLocalRepo = !!ops;
-    const remote = isLocalRepo ? (data.repo.remotes ?? []).filter((x) => name.startsWith(x.name + '/')).sort((a, b) => b.name.length - a.name.length)[0] : undefined;
-    const branch = remote ? name.slice(remote.name.length + 1) : name;
-    const where = remote ? remote.name : provider.kind === 'github' ? 'GitHub' : hostOf(data.repo.webUrl) || 'the server';
+    const { remote, branch, where } = serverTarget(name);
     const tracking = isLocalRepo ? data.repo.refs.filter((x) => x.kind === 'local' && x.upstream === name).map((x) => x.name) : [];
     const ok = await confirm({
       title: `Delete ${branch} on ${where}?`,
@@ -717,6 +765,12 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
   }
 
   function refMenu(e: React.MouseEvent, r: Ref) {
+    const items = refMenuItems(r);
+    if (items) openMenu(e, items);
+  }
+
+  /** The right-click menu of a branch or tag, wherever it's clicked: sidebar, graph pill, or the HEAD commit. */
+  function refMenuItems(r: Ref): MenuItem[] | undefined {
     if (!data) return;
     const name = r.name;
     if (!ops) {
@@ -744,8 +798,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
         items.push({ label: name === main ? 'Compare…' : `Compare with ${main}`, icon: <IconCompare size={14} />, onClick: () => openCompare(name, name === main ? '' : main) });
       }
       items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(name) });
-      openMenu(e, items);
-      return;
+      return items;
     }
     const isHead = !!r.isHead;
     const items: MenuItem[] = [{ heading: name }];
@@ -790,6 +843,16 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
             if (v) run('Delete', () => ops.deleteBranch(name, v.checked), { ok: `Deleted ${name}` });
           },
         });
+        if (r.upstream && !r.gone && provider.deleteRemoteBranch) {
+          items.push({
+            label: `Delete here and on ${serverTarget(r.upstream).where}…`,
+            icon: <IconTrash size={14} />,
+            danger: true,
+            disabled: !!busy,
+            hint: `Deletes ${name} and ${r.upstream} together`,
+            onClick: () => deleteLocalAndServer(r),
+          });
+        }
       }
       if (isHead && r.upstream && !r.gone && provider.action) {
         items.push({ label: `Force push to ${r.upstream}…`, icon: <IconUp size={14} />, danger: true, disabled: !!busy, hint: 'git push --force-with-lease', onClick: () => forcePush() });
@@ -802,6 +865,10 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     if (r.kind === 'remote' && provider.deleteRemoteBranch && !/\/HEAD$/.test(name)) {
       items.push({ separator: true });
       items.push({ label: 'Delete on server…', icon: <IconTrash size={14} />, danger: true, disabled: !!busy, hint: 'git push --delete', onClick: () => deleteOnServer(name) });
+      const local = data.repo.refs.find((x) => x.kind === 'local' && x.upstream === name && !x.isHead);
+      if (local) {
+        items.push({ label: `Delete on server and local ${local.name}…`, icon: <IconTrash size={14} />, danger: true, disabled: !!busy, onClick: () => deleteLocalAndServer(local) });
+      }
     }
     const pr = pullFor(r);
     const branch = pullHost ? serverBranch(r) : undefined;
@@ -816,7 +883,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       items.push({ label: `Compare with ${headName}`, icon: <IconCompare size={14} />, hint: `What ${name} has that ${headName} doesn’t`, onClick: () => openCompare(name, data.repo.head?.branch ?? data.repo.head?.sha ?? 'HEAD') });
     }
     items.push({ label: 'Copy name', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(name) });
-    openMenu(e, items);
+    return items;
   }
 
   /** Right-click on a remote's heading in the sidebar. */
@@ -938,7 +1005,9 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     const isHead = c.sha === data.repo.head?.sha;
     const isMerge = c.parents.length > 1;
     const onBranch = !!data.repo.head?.branch;
-    const branches = (refsBySha.get(c.sha) ?? []).filter((r) => r.kind !== 'tag' && !r.isHead);
+    const headUpstream = data.repo.refs.find((r) => r.isHead)?.upstream;
+    // The current branch's own upstream on the same commit isn't something to check out or merge.
+    const branches = (refsBySha.get(c.sha) ?? []).filter((r) => r.kind !== 'tag' && !r.isHead && !(isHead && r.name === headUpstream));
     const items: MenuItem[] = [{ heading: `${short} ${c.subject}` }];
     const target = branches.find((r) => r.kind === 'local') ?? branches[0];
     if (target) {
@@ -995,6 +1064,15 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     if (!isHead) items.push({ label: 'Check out this commit (detached)', icon: <IconBranch size={14} />, onClick: () => run('Checkout', () => ops.checkoutCommit(c.sha), { ok: `Checked out ${short}`, undo: backToHead() }) });
     if (!isHead) items.push({ label: `Compare with ${headName}`, icon: <IconCompare size={14} />, onClick: () => openCompare(c.sha, data.repo.head?.branch ?? data.repo.head?.sha ?? 'HEAD') });
     items.push({ label: 'Copy commit id', icon: <IconCopy size={14} />, onClick: () => navigator.clipboard?.writeText(c.sha) });
+    // On the HEAD commit, the current branch's own options follow, so they're
+    // one right-click away without finding the branch in the sidebar.
+    const headRef = isHead && onBranch ? data.repo.refs.find((r) => r.kind === 'local' && r.isHead) : undefined;
+    const branchItems = headRef ? refMenuItems(headRef) : undefined;
+    if (branchItems) {
+      items.push({ separator: true });
+      // Its "Create branch here" would repeat the commit's own.
+      items.push(...branchItems.filter((it) => !('label' in it && it.label === 'Create branch here…')).filter((it, i, all) => !('separator' in it && 'separator' in (all[i - 1] ?? { separator: true }))));
+    }
     openMenu(e, items);
   }
 
@@ -1965,6 +2043,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
                 wipCount={data.repo.changes ?? 0}
                 scrollTo={scrollTo}
                 onRowMenu={ops ? commitMenu : undefined}
+                onRefMenu={ops || provider.deleteRemoteBranch || pullHost ? refMenu : undefined}
               />
             ) : (
               <div className="center-msg muted">No commits yet.</div>
