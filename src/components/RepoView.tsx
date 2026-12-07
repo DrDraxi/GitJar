@@ -720,7 +720,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     });
     if (!v) return;
     const [here, there] = v.checks;
-    const done = here && there ? `Deleted ${local.name} here and ${branch} on ${where}` : here ? `Deleted ${local.name}` : `Deleted ${branch} on ${where}`;
+    const done = here && there ? (branch === local.name ? `Deleted ${branch} here and on ${where}` : `Deleted ${local.name} here and ${branch} on ${where}`) : here ? `Deleted ${local.name}` : `Deleted ${branch} on ${where}`;
     run(
       'Delete',
       async () => {
@@ -1005,7 +1005,9 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
     const isHead = c.sha === data.repo.head?.sha;
     const isMerge = c.parents.length > 1;
     const onBranch = !!data.repo.head?.branch;
-    const branches = (refsBySha.get(c.sha) ?? []).filter((r) => r.kind !== 'tag' && !r.isHead);
+    const headUpstream = data.repo.refs.find((r) => r.isHead)?.upstream;
+    // The current branch's own upstream on the same commit isn't something to check out or merge.
+    const branches = (refsBySha.get(c.sha) ?? []).filter((r) => r.kind !== 'tag' && !r.isHead && !(isHead && r.name === headUpstream));
     const items: MenuItem[] = [{ heading: `${short} ${c.subject}` }];
     const target = branches.find((r) => r.kind === 'local') ?? branches[0];
     if (target) {
