@@ -1,6 +1,6 @@
 {
   "name": "gitjar",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "A clean, fast git GUI for local repos, GitHub and GitLab — desktop app or web peek.",
   "private": true,
   "type": "module",
