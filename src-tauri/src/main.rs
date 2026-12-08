@@ -90,6 +90,14 @@ fn create_window(app: &AppHandle, route: &str) -> tauri::Result<()> {
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
 
+    // Linux: WebKitGTK's DMA-BUF renderer shows a blank or flickering window
+    // on many NVIDIA and some Wayland setups. Turn it off unless the person
+    // already chose. Set before any thread starts, so this is safe.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     // Headless mode: serve the API (and optionally the built UI) over HTTP.
     if argv.iter().any(|a| a == "--serve") {
         let value = |flag: &str| argv.iter().position(|a| a == flag).and_then(|i| argv.get(i + 1)).cloned();
