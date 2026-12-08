@@ -1,0 +1,80 @@
+# Builds the Linux app (AppImage + .deb) and attaches it to the GitHub release.
+#
+# - A release is published (the Windows build is made by hand): its tag is
+#   built and the Linux files are added to it.
+# - This file changes on main: the current main is built and added to the
+#   release for the version in tauri.conf.json (first Linux build, fixes).
+# - By hand (Actions > Linux release > Run workflow): pick a tag.
+name: Linux release
+
+on:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/linux.yml']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach to, like v0.13.1 (empty: the version on main)'
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    # The oldest supported Ubuntu, so the AppImage and .deb run on older distros too.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.sha }}
+
+      - name: Release tag
+        id: tag
+        run: |
+          tag="${{ github.event.release.tag_name || inputs.tag }}"
+          if [ -z "$tag" ]; then
+            tag="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Building for $tag"
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: Build AppImage and .deb
+        run: npx tauri build --bundles appimage,deb
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::There is no release $TAG yet. Publish it first (the Windows build), and this runs again by itself."
+            exit 1
+          fi
+          gh release upload "$TAG" --clobber \
+            src-tauri/target/release/bundle/appimage/*.AppImage \
+            src-tauri/target/release/bundle/deb/*.deb

@@ -309,7 +309,7 @@ export function MergeView({ ops, path, repoKey, run, busy, active, onClose }: {
       <div className="diff-head">
         <span className="fstatus conflict" title="Conflict">!</span>
         <div className="diff-title">
-          {slash > 0 && <span className="dir">{path.slice(0, slash + 1)}</span>}
+          {slash > 0 && <span className="dir"><bdi dir="ltr">{path.slice(0, slash + 1)}</bdi></span>}
           <span className="name">{path.slice(slash + 1)}</span>
         </div>
         {textual && conflicts.length > 0 && byHand === null && (
