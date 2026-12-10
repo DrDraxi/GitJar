@@ -28,8 +28,15 @@ if (!existsSync(target)) {
 
 const exeName = process.platform === 'win32' ? 'gitjar.exe' : 'gitjar';
 const devExe = path.join(appDir, 'src-tauri', 'target', 'release', exeName);
+// Installed app: Windows installer folder, or the Linux .deb's /usr/bin/gitjar.
 const installedExe =
-  process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'GitJar', 'GitJar.exe') : null;
+  process.platform === 'win32'
+    ? process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, 'GitJar', 'GitJar.exe')
+      : null
+    : process.platform === 'linux'
+      ? ['/usr/bin/gitjar', '/usr/local/bin/gitjar'].find((p) => existsSync(p)) ?? null
+      : null;
 
 // In a source checkout: build on first run, and again whenever the source is
 // newer than the build (the app embeds the UI, so UI edits need a rebuild too).

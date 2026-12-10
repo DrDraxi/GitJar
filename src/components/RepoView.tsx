@@ -1783,7 +1783,8 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
       <header className="topbar">
         <div className="repo-title">
           <KindIcon size={16} className="kind-icon" />
-          <span className="repo-name" title={repo?.fullName}>{repo?.fullName ?? provider.key}</span>
+          {/* bdi: the rtl trick that trims the start would move a leading "/" (Linux, macOS paths) to the end. */}
+          <span className="repo-name" title={repo?.fullName}><bdi dir="ltr">{repo?.fullName ?? provider.key}</bdi></span>
           {headLabel && (
             <span className="head-chip" title={provider.kind === 'local' ? 'Checked out' : 'Default branch'}>
               <IconBranch size={13} />

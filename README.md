@@ -19,6 +19,8 @@ A clean, fast git GUI. It works as a **desktop app** for your local repositories
 
 Download `GitJar_<version>_x64-setup.exe` from the Releases page and run it. It installs for your user only (no admin rights), adds a Start menu entry, and uses the WebView2 runtime that ships with Windows 10/11. You need `git` on your PATH.
 
+**Linux:** the same release has `GitJar_<version>_amd64.deb` (Debian, Ubuntu, Mint: `sudo apt install ./GitJar_<version>_amd64.deb`, which also installs git) and `GitJar_<version>_amd64.AppImage` (any distro: `chmod +x` it and run it; needs `git`). They're built by GitHub Actions (`.github/workflows/linux.yml`) when a release is published. Sign-ins are kept in the desktop's Secret Service (GNOME Keyring or KWallet).
+
 ## Build from source
 
 Needs Node.js, Rust and (on Windows) WebView2.
@@ -28,6 +30,7 @@ npm install
 npm run dev          # desktop app with hot reload (Tauri)
 npm run dev:browser  # the UI in a normal browser at http://localhost:5173, with local repo access
 npm run build        # installer: src-tauri/target/release/bundle/nsis/
+npx tauri build --bundles appimage,deb   # Linux (needs libwebkit2gtk-4.1-dev and friends)
 npm run build:app    # just the app: src-tauri/target/release/gitjar.exe
 npm run build:web    # static web version in dist/
 ```
@@ -91,7 +94,7 @@ In the desktop app (or `--serve`), **Sign in with GitHub** on the start screen s
 
 - It uses the GitJar GitHub App. It can push only if the app has *Contents: Read and write* (and you can write to the repo); with read-only Contents, pushes fall back to your computer's git login. It sees private repos only on accounts and organizations where the app is installed (the start screen links to the install page). So adding an organization means installing GitJar on it; its repos then show up in your account's list.
 - You can sign in several accounts. GitHub signs in whichever account the browser is using, so switch accounts on github.com before adding another one (the web version shows GitHub's account picker).
-- The desktop app keeps the sign-in in the system credential store (Windows Credential Manager, macOS Keychain); the web version keeps it in that browser's localStorage. The access token lasts 8 hours and is renewed automatically; the renewal lasts 6 months.
+- The desktop app keeps the sign-in in the system credential store (Windows Credential Manager, macOS Keychain, Secret Service on Linux); the web version keeps it in that browser's localStorage. The access token lasts 8 hours and is renewed automatically; the renewal lasts 6 months.
 - Removing the connection signs it out on this computer. To revoke it on GitHub as well, use [Authorized GitHub Apps](https://github.com/settings/apps/authorizations).
 - The app's client ID lives in `github-app.json` (`clientId`, plus `appSlug` for the install link). It isn't a secret. To build against your own GitHub App, set `GITJAR_GITHUB_CLIENT_ID` when building.
 
