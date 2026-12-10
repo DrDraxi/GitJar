@@ -130,6 +130,20 @@ Next to History and Pull requests there's an **Actions** tab, for GitHub Actions
 - **Deployments** (GitHub): deployments per environment with their status history, the live one marked, a link to the deployed site, the environment's protection rules, and deleting old ones.
 - The GitJar GitHub app needs **Actions: Read and write**, **Deployments: Read and write** and **Environments: Read**; a classic token needs the `repo` and `workflow` scopes. Gitea 1.25+ lists runs, jobs and logs through its API; older Gitea and Forgejo show runs and jobs from their task list, with logs on the web. Neither can re-run or cancel through its API, so those buttons open the web page.
 
+## UI audit (nothing cut off, anywhere)
+
+`npm run audit:ui` opens the app on a throwaway repo full of edge cases (very long branch, tag, remote and author names, long and unbroken commit subjects, deep paths, Japanese/Russian text, a stash, every kind of working-copy change) with a fake GitHub API (pull requests, issues, Actions, deployments, connections) and walks every main screen and dialog at three window sizes (900×560, the smallest the window gets, 1280×800 and 1920×1080) and three pane layouts (narrowest, default, widest). In each state it looks for text or buttons cut off by their container, things spilling into the next pane or off the window, controls drawn on top of each other, and panels that scroll sideways. It exits non-zero if it finds anything and writes `ui-audit-out/report.md`.
+
+```sh
+cargo build --manifest-path src-tauri/Cargo.toml   # the backend it talks to
+npm run build:web
+npx playwright install chromium                     # once
+npm run audit:ui                                     # all states
+npm run audit:ui -- --only=commit,pulls --sizes=900x560 --shots   # a few, with screenshots
+```
+
+It never touches your real repos or settings: the repo is created in the temp folder, GitHub and the start screen's repo list are answered by the script, and the browser profile is fresh. The scenarios live in `scripts/ui-audit/audit.mjs`, the checks in `scripts/ui-audit/detect.js`. When a new screen or dialog is added, add a scenario for it. Text that is cut short with "…" gets its full text as a tooltip on hover everywhere (`src/lib/autoTips.ts`), so truncating is fine; clipping without "…" is not.
+
 ## How it fits together
 
 ```

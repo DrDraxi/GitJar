@@ -262,7 +262,7 @@ export function ConnectionPanel({ conn }: { conn: Connection }) {
                     {!conn.owner && <span className="t-owner">{r.owner}/</span>}{r.name}
                   </span>
                   <span className="t-meta">
-                    {r.defaultBranch && <span className="t-branch"><IconBranch size={12} />{r.defaultBranch}</span>}
+                    {r.defaultBranch && <span className="t-branch" title={r.defaultBranch}><IconBranch size={12} /><span className="t-branch-text">{r.defaultBranch}</span></span>}
                     {r.private && <span className="t-private" title="Private"><IconKey size={11} /> private</span>}
                     {r.pushedAt > 0 && <span className="t-time">{timeAgo(r.pushedAt)}</span>}
                   </span>

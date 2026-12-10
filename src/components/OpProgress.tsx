@@ -29,7 +29,7 @@ export function OpSteps({ op }: { op: OpState }) {
       <div className="op-steps">
         <div className="op-step cur">
           {running ? <span className="op-spin" /> : <span className="op-ic ok"><IconCheck size={12} /></span>}
-          <span className="op-step-name">{running ? startingText(op.kind) : 'Nothing to transfer'}</span>
+          <span className="op-step-name"><span className="op-step-text">{running ? startingText(op.kind) : 'Nothing to transfer'}</span></span>
         </div>
       </div>
     );
@@ -43,7 +43,7 @@ export function OpSteps({ op }: { op: OpState }) {
             <div className={'op-step' + (cur ? ' cur' : '')}>
               <PhaseIcon p={p} running={running} />
               <span className="op-step-name">
-                {p.label}
+                <span className="op-step-text">{p.label}</span>
                 {p.remote && <span className="op-chip net" title="Reported by the server">server</span>}
                 {p.kind === 'lfs' && <span className="op-chip lfs">LFS</span>}
                 {p.kind === 'hook' && <span className="op-chip hook">hook</span>}
@@ -53,7 +53,7 @@ export function OpSteps({ op }: { op: OpState }) {
             {cur && <Bar p={p} thin />}
             {cur && p.kind === 'lfs' && p.file && (
               <div className="op-step file">
-                <span className="op-step-name mono" title={p.file}>↓ {p.file}</span>
+                <span className="op-step-name mono" title={p.file}><span className="op-step-text">↓ {p.file}</span></span>
                 <span className="op-step-val">{Math.round(p.filePercent ?? 0)}%</span>
               </div>
             )}

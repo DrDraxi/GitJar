@@ -251,15 +251,15 @@ export function IssuesView({
                 <IssueStateIcon issue={i} />
                 <span className="pr-row-main">
                   <span className="pr-row-title">
-                    <span className="pr-title-text">{i.title}</span>
+                    <span className="pr-title-text" title={i.title}>{i.title}</span>
                     {i.labels.slice(0, 3).map((l) => <LabelChip key={l.name} label={l} />)}
                     {i.labels.length > 3 && <span className="muted small">+{i.labels.length - 3}</span>}
                   </span>
                   <span className="pr-row-meta">
                     <span>#{i.number}</span>
-                    <span className="pr-row-who"><Avatar name={i.author} url={i.avatarUrl} size={14} /> {i.author}</span>
+                    <span className="pr-row-who" title={i.author}><Avatar name={i.author} url={i.avatarUrl} size={14} /> <span className="pr-row-who-name">{i.author}</span></span>
                     <span title={fullDate(i.updated)}>updated {timeAgo(i.updated)}</span>
-                    {i.milestone && <span className="issue-milestone" title="Milestone">{i.milestone}</span>}
+                    {i.milestone && <span className="issue-milestone" title={`Milestone: ${i.milestone}`}>{i.milestone}</span>}
                   </span>
                 </span>
                 {i.assignees.length > 0 && (

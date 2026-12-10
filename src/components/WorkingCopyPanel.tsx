@@ -589,10 +589,10 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
           {view === 'tree' ? <IconList size={15} /> : <IconTree size={15} />}
         </button>
         <button className="btn small" disabled={busy || !totalFiles || !!state} onClick={() => stashFiles()} title="Put all changes aside (git stash --include-untracked)">
-          <IconStash size={14} /> Stash
+          <IconStash size={14} /> <span className="btn-label">Stash</span>
         </button>
         <button className="btn small danger-ghost" disabled={busy || !(staged.length + unstaged.length) || !!state} onClick={discardAll} title="Throw away every change and delete new files">
-          <IconTrash size={13} /> Discard all
+          <IconTrash size={13} /> <span className="btn-label">Discard all</span>
         </button>
       </div>
       {error && <div className="error-box">{error}</div>}
@@ -682,11 +682,11 @@ export function WorkingCopyPanel({ ops, repoKey, wc, loading, error, active, onO
               onClick={onUndoCommit}
               title="Take the last commit back: its changes go back to Staged and its message into this box (git reset --soft HEAD~1)"
             >
-              <IconUndo size={13} /> Undo last commit
+              <IconUndo size={13} /> <span className="btn-label">Undo last commit</span>
             </button>
           )}
-          <button className="btn primary commit-btn" disabled={!canCommit} onClick={commit} title="Ctrl+Enter">
-            {commitLabel}
+          <button className="btn primary commit-btn" disabled={!canCommit} onClick={commit} title={`${commitLabel} (Ctrl+Enter)`}>
+            <span className="btn-label">{commitLabel}</span>
           </button>
         </div>
       </div>

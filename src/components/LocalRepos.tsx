@@ -14,7 +14,7 @@ function RepoTile({ r }: { r: RepoSummary }) {
       <span className="t-name">{r.name}</span>
       <span className="t-meta">
         {r.branch && (
-          <span className="t-branch"><IconBranch size={12} />{r.branch}</span>
+          <span className="t-branch" title={r.branch}><IconBranch size={12} /><span className="t-branch-text">{r.branch}</span></span>
         )}
         {r.lastActive > 0 && <span className="t-time">{timeAgo(r.lastActive)}</span>}
       </span>

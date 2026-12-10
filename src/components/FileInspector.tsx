@@ -54,7 +54,7 @@ export function FileInspector({ ops, path, rev, tab, setTab, onClose, onOpenComm
   return (
     <div className="diff-view inspector">
       <div className="diff-head">
-        <div className="diff-title">
+        <div className="diff-title" title={path}>
           <span className="dir">{path.slice(0, slash + 1)}</span>
           <span className="name">{path.slice(slash + 1)}</span>
         </div>

@@ -308,7 +308,7 @@ export function MergeView({ ops, path, repoKey, run, busy, active, onClose }: {
     <div className="diff-view merge-view">
       <div className="diff-head">
         <span className="fstatus conflict" title="Conflict">!</span>
-        <div className="diff-title">
+        <div className="diff-title" title={path}>
           {slash > 0 && <span className="dir">{path.slice(0, slash + 1)}</span>}
           <span className="name">{path.slice(slash + 1)}</span>
         </div>

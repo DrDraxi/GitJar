@@ -67,7 +67,7 @@ export function ContextMenu({ menu, onClose }: { menu: MenuState; onClose: () =>
             }}
           >
             <span className="ctx-icon">{it.icon}</span>
-            {it.label}
+            <span className="ctx-label">{it.label}</span>
           </button>
         ),
       )}

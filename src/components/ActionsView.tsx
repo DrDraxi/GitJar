@@ -240,7 +240,7 @@ export function ActionsView({
                 <IconActions size={15} className={'wf-icon' + (w.state === 'active' ? '' : ' off')} />
                 <span className="pr-row-main">
                   <span className="pr-row-title">
-                    <span className="pr-title-text">{w.name}</span>
+                    <span className="pr-title-text" title={w.name}>{w.name}</span>
                     {w.state !== 'active' && <span className="run-chip neutral">{w.state === 'disabled_inactivity' ? 'Disabled (inactive)' : w.state.startsWith('disabled') ? 'Disabled' : w.state}</span>}
                   </span>
                   <span className="pr-row-meta mono-meta">{w.path}</span>
@@ -370,14 +370,14 @@ function RunRow({ run, selected, onClick }: { run: WorkflowRun; selected: boolea
       <RunStateIcon state={run.state} />
       <span className="pr-row-main">
         <span className="pr-row-title">
-          <span className="pr-title-text">{run.title || run.name}</span>
+          <span className="pr-title-text" title={run.title || run.name}>{run.title || run.name}</span>
         </span>
         <span className="pr-row-meta">
-          <span className="run-wf">{run.name}</span>
+          <span className="run-wf" title={run.name}>{run.name}</span>
           <span>#{run.number}{run.attempt > 1 ? ` · attempt ${run.attempt}` : ''}</span>
-          {run.branch && <span className="pr-branch">{run.branch}</span>}
+          {run.branch && <span className="pr-branch" title={run.branch}>{run.branch}</span>}
           <span>{EVENT_WORD[run.event] ?? run.event}</span>
-          {run.actor && <span className="pr-row-who"><Avatar name={run.actor.login} url={run.actor.avatarUrl} size={14} /> {run.actor.login}</span>}
+          {run.actor && <span className="pr-row-who" title={run.actor.login}><Avatar name={run.actor.login} url={run.actor.avatarUrl} size={14} /> <span className="pr-row-who-name">{run.actor.login}</span></span>}
         </span>
       </span>
       <span className="run-when">
@@ -531,7 +531,7 @@ function RunPanel({
         {r.path && <span className="muted mono run-path" title={r.path}>{r.path.split('/').pop()}</span>}
       </div>
       <div className="pr-meta small run-facts">
-        {r.branch && <span className="pr-branch"><IconBranch size={11} /> {r.branch}</span>}
+        {r.branch && <span className="pr-branch" title={r.branch}><IconBranch size={11} /> <span className="pr-branch-text">{r.branch}</span></span>}
         {r.sha && (
           <button className="link-btn mono" title={`${r.sha}\nShow it in the history`} onClick={() => {
             if (!onShowCommit(r.sha)) window.open(`${host.webUrl}/commit/${r.sha}`, '_blank');
@@ -739,7 +739,7 @@ function LogView({ host, job, run, active, onClose, toast }: { host: ActionsHost
     <div className="diff-view log-view">
       <div className="diff-head">
         <RunStateIcon state={job.state} />
-        <div className="diff-title">
+        <div className="diff-title" title={`${run.name} #${run.number} · ${job.name}`}>
           <span className="dir">{run.name} #{run.number} · </span>
           <span>{job.name}</span>
         </div>
@@ -964,7 +964,7 @@ function DeploymentsSection({ host, active, query, toast, toolbar, onShowCommit 
             <button className={'env-chip' + (!env ? ' on' : '')} onClick={() => (setEnv(''), setSel(null))}>All environments</button>
             {envs.map((e) => (
               <button key={e.id} className={'env-chip' + (env === e.name ? ' on' : '')} onClick={() => (setEnv(e.name), setSel(null))} title={e.rules.length ? `Protection: ${e.rules.join(', ')}` : 'No protection rules'}>
-                {e.name}{e.rules.length > 0 && <IconCheck size={11} className="env-protected" />}
+                <span>{e.name}</span>{e.rules.length > 0 && <IconCheck size={11} className="env-protected" />}
               </button>
             ))}
           </div>
@@ -990,9 +990,9 @@ function DeploymentsSection({ host, active, query, toast, toolbar, onShowCommit 
                       <span className="pr-title-text muted">{x.description || ''}</span>
                     </span>
                     <span className="pr-row-meta">
-                      <span className="pr-branch">{x.ref}</span>
+                      <span className="pr-branch" title={x.ref}>{x.ref}</span>
                       <span className="mono">{x.sha.slice(0, 7)}</span>
-                      {x.creator && <span className="pr-row-who"><Avatar name={x.creator.login} url={x.creator.avatarUrl} size={14} /> {x.creator.login}</span>}
+                      {x.creator && <span className="pr-row-who" title={x.creator.login}><Avatar name={x.creator.login} url={x.creator.avatarUrl} size={14} /> <span className="pr-row-who-name">{x.creator.login}</span></span>}
                     </span>
                   </span>
                   <span className="run-when">
@@ -1068,7 +1068,7 @@ function DeploymentPanel({ host, d, env, toast, onShowCommit, onDeleted }: {
       </div>
       <h2 className="detail-subject"><IconRocket size={16} /> {d.env}</h2>
       <div className="pr-meta small run-facts">
-        <span className="pr-branch"><IconBranch size={11} /> {d.ref}</span>
+        <span className="pr-branch" title={d.ref}><IconBranch size={11} /> <span className="pr-branch-text">{d.ref}</span></span>
         <button className="link-btn mono" title={`${d.sha}\nShow it in the history`} onClick={() => {
           if (!onShowCommit(d.sha)) window.open(`${host.webUrl}/commit/${d.sha}`, '_blank');
         }}>{d.sha.slice(0, 7)}</button>

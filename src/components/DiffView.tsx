@@ -186,7 +186,7 @@ export function DiffView({ file, onClose, context, provider, active = true, stag
     <div className="diff-view">
       <div className="diff-head">
         <FileStatus status={file.status} />
-        <div className="diff-title">
+        <div className="diff-title" title={file.oldPath ? `${file.path} (renamed from ${file.oldPath})` : file.path}>
           <span className="dir">{dir}</span>
           <span className="name">{name}</span>
           {file.oldPath && <span className="renamed">← {file.oldPath}</span>}
