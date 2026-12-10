@@ -11,7 +11,7 @@
 // Output: ui-audit-out/report.md (+ report.json, screenshots).
 // Needs: a built backend (cargo build) and Playwright's Chromium
 // (npx playwright install chromium, or set PW_CHROMIUM to a Chrome binary).
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,6 +49,11 @@ const SHOTS = has('shots');
 const SCALE = +arg('scale', '1');
 
 const fx = buildFixture(path.join(os.tmpdir(), `gitjar-ui-audit-repo-${PORT}`));
+// Same repo with nothing staged.
+const unstaged = fx + '-unstaged';
+fs.rmSync(unstaged, { recursive: true, force: true });
+fs.cpSync(fx, unstaged, { recursive: true });
+execFileSync('git', ['reset', '-q'], { cwd: unstaged });
 const empty = path.join(os.tmpdir(), `gitjar-ui-audit-empty-${PORT}`);
 fs.rmSync(empty, { recursive: true, force: true });
 fs.mkdirSync(empty);
@@ -105,6 +110,13 @@ const SCENARIOS = {
   'commit-panel': async (page) => {
     await openRepo(page);
     await page.locator('.commit-box input').first().fill('A commit summary that is clearly far too long for the box and keeps on going past seventy-two characters');
+    await wait(page);
+  },
+  // Nothing staged: the button reads "Stage all and commit (N)", the case
+  // that was cut off.
+  'commit-panel-unstaged': async (page) => {
+    await openRepo(page, unstaged);
+    await page.locator('.commit-box input').first().fill('Short summary');
     await wait(page);
   },
   'commit-panel-clean': async (page) => {

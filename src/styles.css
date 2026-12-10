@@ -439,7 +439,7 @@ body.resizing * { cursor: col-resize !important; }
 .subject.merge { color: var(--muted); }
 .wip-label { color: var(--muted); font-style: italic; }
 .pill {
-  display: inline-flex; align-items: center; gap: 4px; max-width: 220px; flex: 0 1 auto; min-width: 30px; overflow: hidden;
+  display: inline-flex; align-items: center; gap: 4px; max-width: 220px; flex: 0 1 auto; min-width: 42px; overflow: hidden;
   padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
   background: color-mix(in srgb, var(--lane) 20%, transparent); color: color-mix(in srgb, var(--lane) 55%, white);
   border: 1px solid color-mix(in srgb, var(--lane) 40%, transparent);
@@ -448,7 +448,8 @@ body.resizing * { cursor: col-resize !important; }
 .pill.tag { background: transparent; color: var(--text-2); border-color: var(--line); }
 .pill.more { background: var(--panel-2); color: var(--muted); border-color: var(--line); }
 .pill svg { flex: none; }
-.pill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 1ch; }
+.pill.tag { flex-shrink: 3; }
 .author { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 0 10px; color: var(--text-2); }
 .author span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .date { color: var(--muted); padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
