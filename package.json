@@ -1,6 +1,6 @@
 {
   "name": "gitjar",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "A clean, fast git GUI for local repos, GitHub and GitLab — desktop app or web peek.",
   "private": true,
   "type": "module",
@@ -17,6 +17,7 @@
     "deploy:web": "npm run build:web && cd worker && npx wrangler@4 deploy",
     "serve": "cargo run --release --manifest-path src-tauri/Cargo.toml -- --serve --dist dist",
     "typecheck": "tsc --noEmit",
+    "audit:ui": "node scripts/ui-audit/audit.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -33,6 +34,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "playwright": "^1.63.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   }

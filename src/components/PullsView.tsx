@@ -259,15 +259,15 @@ export function PullsView({
                 <PullStateIcon pr={p} />
                 <span className="pr-row-main">
                   <span className="pr-row-title">
-                    <span className="pr-title-text">{p.title}</span>
+                    <span className="pr-title-text" title={p.title}>{p.title}</span>
                     {p.labels.slice(0, 3).map((l) => (
-                      <span key={l.name} className="pr-label" style={l.color ? ({ '--lc': l.color } as React.CSSProperties) : undefined}>{l.name}</span>
+                      <span key={l.name} className="pr-label" title={l.name} style={l.color ? ({ '--lc': l.color } as React.CSSProperties) : undefined}>{l.name}</span>
                     ))}
                   </span>
                   <span className="pr-row-meta">
                     <span>#{p.number}</span>
                     <BranchFlow pr={p} />
-                    <span className="pr-row-who"><Avatar name={p.author} url={p.avatarUrl} size={14} /> {p.author}</span>
+                    <span className="pr-row-who" title={p.author}><Avatar name={p.author} url={p.avatarUrl} size={14} /> <span className="pr-row-who-name">{p.author}</span></span>
                     <span title={fullDate(p.updated)}>updated {timeAgo(p.updated)}</span>
                   </span>
                 </span>
@@ -614,13 +614,13 @@ function PullDetailPanel({
       </div>
       {pr.labels.length > 0 && (
         <div className="pr-labels">
-          {pr.labels.map((l) => <span key={l.name} className="pr-label" style={l.color ? ({ '--lc': l.color } as React.CSSProperties) : undefined}>{l.name}</span>)}
+          {pr.labels.map((l) => <span key={l.name} className="pr-label" title={l.name} style={l.color ? ({ '--lc': l.color } as React.CSSProperties) : undefined}>{l.name}</span>)}
         </div>
       )}
       {onCheckout && sameRepo && pr.state === 'open' && (
         <div className="pr-actions-row">
           <button className="btn small" onClick={() => onCheckout(pr)} title={`Check out ${pr.head} in this clone`}>
-            <IconBranch size={14} /> Check out {pr.head}
+            <IconBranch size={14} /> <span className="btn-label">Check out {pr.head}</span>
           </button>
         </div>
       )}

@@ -20,10 +20,10 @@ function Section({ title, count, icon, defaultOpen = true, extra, hint, onMenu, 
   return (
     <section className="side-section">
       <div className="side-title-row" onContextMenu={onMenu}>
-        <button className="side-title" onClick={() => setOpen(!open)} title={hint}>
+        <button className="side-title" onClick={() => setOpen(!open)} title={hint ?? title}>
           <IconChevron size={12} className={'chev' + (open ? ' open' : '')} />
           {icon}
-          <span>{title}</span>
+          <span className="side-title-text">{title}</span>
           <span className="count">{count}</span>
         </button>
         {extra}

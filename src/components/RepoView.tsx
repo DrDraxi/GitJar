@@ -69,6 +69,33 @@ export function RepoView(props: Props) {
 const LAYOUT_KEY = 'gj.layout';
 const DEFAULT_LAYOUT = { side: 250, detail: 360 };
 const LIMITS = { side: [180, 440], detail: [280, 680] } as const;
+/** The middle column (history, pull requests…) never gets narrower than this. */
+const MIN_CENTER = 420;
+
+/**
+ * The saved widths, shrunk to fit the window: on a small window both side
+ * panes give up room (down to their minimum) so the middle keeps MIN_CENTER.
+ */
+function fitLayout(l: typeof DEFAULT_LAYOUT, total: number): typeof DEFAULT_LAYOUT {
+  const over = l.side + l.detail - (total - MIN_CENTER);
+  if (over <= 0) return l;
+  const sSlack = Math.max(0, l.side - LIMITS.side[0]);
+  const dSlack = Math.max(0, l.detail - LIMITS.detail[0]);
+  const slack = sSlack + dSlack;
+  if (!slack) return l;
+  const cut = Math.min(over, slack);
+  return { side: Math.round(l.side - (cut * sSlack) / slack), detail: Math.round(l.detail - (cut * dSlack) / slack) };
+}
+
+function useWindowWidth() {
+  const [w, setW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const on = () => setW(window.innerWidth);
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
+  return w;
+}
 function readLayout(): typeof DEFAULT_LAYOUT {
   try {
     return { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}') };
@@ -78,7 +105,9 @@ function readLayout(): typeof DEFAULT_LAYOUT {
 }
 
 function useLayout() {
-  const [layout, setLayout] = useState(readLayout);
+  const [saved, setLayout] = useState(readLayout);
+  const width = useWindowWidth();
+  const layout = fitLayout(saved, width);
   // Other tabs share the setting.
   useEffect(() => {
     const on = (e: StorageEvent) => e.key === LAYOUT_KEY && setLayout(readLayout());
@@ -104,7 +133,9 @@ function useLayout() {
     e.preventDefault();
     const startX = e.clientX;
     const start = layout[edge];
-    const [lo, hi] = LIMITS[edge];
+    const other = edge === 'side' ? layout.detail : layout.side;
+    const [lo, max] = LIMITS[edge];
+    const hi = Math.max(lo, Math.min(max, window.innerWidth - MIN_CENTER - other));
     let next = layout;
     document.body.classList.add('resizing');
     const move = (ev: PointerEvent) => {
@@ -1757,7 +1788,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           {headLabel && (
             <span className="head-chip" title={provider.kind === 'local' ? 'Checked out' : 'Default branch'}>
               <IconBranch size={13} />
-              {headLabel}
+              <span className="head-chip-text" title={headLabel}>{headLabel}</span>
             </span>
           )}
           {wc?.state && (
@@ -1770,25 +1801,25 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               <button className={view === 'history' ? 'on' : ''} onClick={() => setView('history')} title="Commit history">History</button>
               {provider.compare && (
                 <button className={view === 'compare' ? 'on' : ''} onClick={() => openCompare()} title="Compare two branches, tags or commits">
-                  <IconCompare size={13} /> Compare
+                  <IconCompare size={13} /> <span className="seg-label">Compare</span>
                 </button>
               )}
               {pullHost && (
                 <button className={view === 'pulls' ? 'on' : ''} onClick={() => setView('pulls')} title={`${pullHost.kind === 'gitlab' ? 'Merge' : 'Pull'} requests on ${pullHost.label}${pullsError ? `\n${pullsError}` : ''}`}>
-                  <IconPull size={13} /> {pullHost.kind === 'gitlab' ? 'Merge' : 'Pull'} requests
+                  <IconPull size={13} /> <span className="seg-label">{pullHost.kind === 'gitlab' ? 'Merge' : 'Pull'} requests</span>
                   {!!openPulls?.length && <span className="seg-count">{openPulls.length}{openPulls.length >= 100 ? '+' : ''}</span>}
                 </button>
               )}
               {issueHost && (
                 <button className={view === 'issues' ? 'on' : ''} onClick={() => setView('issues')} title={`Issues on ${issueHost.label}${issues.error ? `\n${issues.error}` : ''}`}>
-                  <IconIssue size={13} /> Issues
+                  <IconIssue size={13} /> <span className="seg-label">Issues</span>
                   {!!issues.list?.length && <span className="seg-count">{issues.list.length}{issues.list.length >= 300 ? '+' : ''}</span>}
                 </button>
               )}
               {actionsHost && (
                 <button className={view === 'actions' ? 'on' : ''} onClick={() => setView('actions')}
                   title={`${actionsHost.kind === 'gitlab' ? 'Pipelines' : 'Workflow runs'} on ${actionsHost.label}${branchRun ? `\nLatest on ${branchRun.branch}: ${branchRun.name} #${branchRun.number}, ${branchRun.state}` : ''}`}>
-                  <IconActions size={13} /> {actionsHost.kind === 'gitlab' ? 'Pipelines' : 'Actions'}
+                  <IconActions size={13} /> <span className="seg-label">{actionsHost.kind === 'gitlab' ? 'Pipelines' : 'Actions'}</span>
                   {branchRun && <RunStateIcon state={branchRun.state} size={12} />}
                 </button>
               )}
@@ -1804,7 +1835,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
           {ops && data && !data.repo.remotes?.length && (
             <button className="btn primary" disabled={!!busy} onClick={() => setPublishing(true)}
               title="This repository has no remote yet. Create one on GitHub, GitLab or Gitea and push this branch to it.">
-              <IconUp size={15} /> Publish
+              <IconUp size={15} /> <span className="btn-label">Publish</span>
             </button>
           )}
           {provider.action && (
@@ -1812,7 +1843,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               {pill('fetch') ?? (
                 <button className="btn" disabled={netDisabled} onClick={() => runAction('fetch')}
                   title={'git fetch --all --prune' + (lastFetch ? `\nLast fetched ${timeAgo(lastFetch)}` : '') + (prefs.autoFetch && ops ? `\nFetches by itself every ${prefs.autoFetch} min` : '') + queuedHint('fetch')}>
-                  <IconFetch size={15} /> Fetch{queuedMark('fetch')}
+                  <IconFetch size={15} /> <span className="btn-label">Fetch</span>{queuedMark('fetch')}
                 </button>
               )}
               {pill('pull') ?? (
@@ -1822,7 +1853,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
                   onClick={() => runAction('pull')}
                   title={'git pull --ff-only' + (diverged() ? `\n${headName} and ${headRef?.upstream} have diverged: pick merge or rebase` : '') + (headRef?.behind ? `\n${headRef.behind} new commit${headRef.behind === 1 ? '' : 's'} on ${headRef.upstream}` : '') + (mainAccess?.level === 'bad' ? `\n${mainAccess.summary}` : '') + queuedHint('pull')}
                 >
-                  <IconDown size={15} /> Pull{queuedMark('pull')}
+                  <IconDown size={15} /> <span className="btn-label">Pull</span>{queuedMark('pull')}
                   {!!headRef?.behind && <span className="btn-count">{headRef.behind}</span>}
                 </button>
               )}
@@ -1833,7 +1864,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
                   onClick={() => runAction('push')}
                   title={'git push' + (diverged() ? `\n${headRef?.upstream} has ${headRef?.behind} commit${headRef?.behind === 1 ? '' : 's'} you don’t: pull first or force push` : '') + (headRef?.ahead ? `\n${headRef.ahead} commit${headRef.ahead === 1 ? '' : 's'} to push` : '') + (mainAccess && mainAccess.level !== 'ok' ? `\n${mainAccess.summary}` : '') + queuedHint('push')}
                 >
-                  <IconUp size={15} /> Push{queuedMark('push')}
+                  <IconUp size={15} /> <span className="btn-label">Push</span>{queuedMark('push')}
                   {!!headRef?.ahead && <span className="btn-count">{headRef.ahead}</span>}
                 </button>
               )}
@@ -1858,7 +1889,7 @@ function RepoViewInner({ provider, active, onLoaded }: Props) {
               {pill('clone') ?? (
                 <button className="btn" disabled={!!busy || !data} onClick={() => clone()}
                   title={cloneProtocol === 'ssh' ? 'Clone over SSH with your SSH keys, and open it' : 'Clone over HTTPS with this connection’s sign-in, and open it'}>
-                  {busy === 'clone' ? <><span className="loader tiny" /> Cloning…</> : <><IconDown size={15} /> Clone{cloneProtocol === 'ssh' ? ' (SSH)' : ''}</>}
+                  {busy === 'clone' ? <><span className="loader tiny" /> Cloning…</> : <><IconDown size={15} /> <span className="btn-label">Clone{cloneProtocol === 'ssh' ? ' (SSH)' : ''}</span></>}
                 </button>
               )}
               <button className="btn caret" disabled={!!busy || !data} onClick={cloneOptions} title="Clone over HTTPS or SSH" aria-label="Clone options">
